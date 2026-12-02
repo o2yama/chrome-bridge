@@ -18,7 +18,11 @@ function stop(server) {
 }
 
 function reason(error) {
-  if (error?.remote) return `${error.remote.code}: ${error.remote.message}`;
+  if (error?.remote) {
+    const cause = error.remote.detail?.cause;
+    const suffix = typeof cause === 'string' && cause ? ` (${cause.replace(/[\r\n\t]+/g, ' ').slice(0, 500)})` : '';
+    return `${error.remote.code}: ${error.remote.message}${suffix}`;
+  }
   return error?.message || String(error);
 }
 
@@ -28,6 +32,7 @@ function assert(value, message) {
 
 async function runSelftest({ entry, request, output = process.stdout }) {
   const fixture = fs.readFileSync(path.resolve(__dirname, '../test/fixtures/selftest.html'));
+  const cookieName = `bridge_http_only_${Date.now()}`;
   let posts = 0;
   const server = http.createServer((incoming, response) => {
     if (incoming.method === 'POST' && incoming.url === '/submit') {
@@ -35,6 +40,24 @@ async function runSelftest({ entry, request, output = process.stdout }) {
       incoming.resume();
       response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
       response.end('posted');
+      return;
+    }
+    const parsed = new URL(incoming.url, 'http://127.0.0.1');
+    const assets = { '/bridge-panels/panels.js': ['panels.js.txt', 'text/javascript'], '/bridge-panels/panels.css': ['panels.css', 'text/css'], '/bridge-panels/sw.js': ['panels-sw.js.txt', 'text/javascript'] };
+    if (assets[parsed.pathname]) {
+      const [file, mime] = assets[parsed.pathname];
+      response.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store' });
+      response.end(fs.readFileSync(path.resolve(__dirname, '../test/fixtures', file)));
+      return;
+    }
+    if (parsed.pathname === '/bridge-panels/cookie') {
+      response.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': `${cookieName}=http-only-fixture; Path=/bridge-panels/; HttpOnly; SameSite=Lax` });
+      response.end('cookie');
+      return;
+    }
+    if (parsed.pathname === '/bridge-panels/probe') {
+      response.writeHead(200, { 'content-type': 'application/json', 'x-api-key': 'fixture-secret' });
+      response.end('{"ordinary":"visible-fixture"}');
       return;
     }
     if (incoming.url === '/probe') {
@@ -195,6 +218,7 @@ async function runSelftest({ entry, request, output = process.stdout }) {
       const result = await call('read', { tabId });
       assert(result.text?.includes('chrome-bridge selftest'), '再読み込み後に読めません');
     });
+    await require('./devtools-selftest').runDevtoolsSelftest({ call, raw, check, evaluate, tabId, url, cookieName });
     await check('no-focus-steal', async () => {
       await inspectFocus();
       assert(!focusChanged, 'テスト用タブが前面に出ました');

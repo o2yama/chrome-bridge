@@ -276,3 +276,21 @@ test('networkは相対Locationとpercent encoded query名も伏せ、通常のUR
   assert.equal(new URL(responseHeaders.Refresh.slice(7)).searchParams.get('password'), '[redacted]');
   assert.equal(new URL(responseHeaders.Refresh.slice(7)).searchParams.get('ok'), 'visible');
 });
+
+test('network revealは生URL/ヘッダーを返し、既定redactionとpatternは変えない', async () => {
+  const { run, chrome } = setup();
+  await run('debugStart');
+  record(chrome);
+  const revealed = await run('network', { reveal: true });
+  assert.equal(new URL(revealed.requests[0].url).searchParams.get('token'), 'abc');
+  assert.equal((await run('network', { pattern: 'token=abc' })).requests.length, 0);
+  assert.equal((await run('network', { pattern: 'token=abc', reveal: true })).requests.length, 1);
+  const detail = await run('network', { detail: 'req', reveal: true });
+  assert.equal(detail.requestHeaders.Cookie, 'secret-cookie');
+  assert.equal(detail.requestHeaders.Authorization, 'Bearer xyz');
+  assert.equal(detail.responseHeaders['Set-Cookie'], 'session=secret');
+  assert.equal((await run('network', { detail: 'req' })).requestHeaders.Cookie, '[redacted]');
+  await assert.rejects(run('network', { reveal: 'true' }), { code: 'BAD_ARGS' });
+  await run('debugStop');
+  await assert.rejects(run('network', { reveal: true }), { code: 'NOT_DEBUGGING' });
+});

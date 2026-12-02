@@ -38,14 +38,15 @@ function writeLine(socket, message) {
 }
 
 function forwardRequest(socket, request) {
+  const requestTimeout = Number(process.env.CHROME_BRIDGE_TIMEOUT_MS) || (request.cmd === 'trace' ? 120_000 : timeoutMs);
   const timer = setTimeout(() => {
     pending.delete(request.id);
     writeLine(socket, {
       id: request.id,
       ok: false,
-      error: { code: 'TIMEOUT', message: '拡張機能から30秒以内に応答がありませんでした' },
+      error: { code: 'TIMEOUT', message: `拡張機能から${requestTimeout / 1000}秒以内に応答がありませんでした` },
     });
-  }, timeoutMs);
+  }, requestTimeout);
   pending.set(request.id, { socket, command: request.cmd, timer });
   writeNative(request);
 }

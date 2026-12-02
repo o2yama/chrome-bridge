@@ -49,6 +49,25 @@ cb open https://example.com                  # 裏のタブで開く
 - フォームを送信しうるクリックは `--user-approved`、入力欄のクリックは `--allow-input`、文字入力（`cb type`）は `--user-instructed` を付けないと拒否されます。
 - ほかに、実際のマウス・キー入力（`click --real`、`hover`、`key`）、コンソールと通信の記録（`debug`、`console`、`network`）、ページ内でのJavaScript実行（`eval`）、画面幅の切り替え（`emulate`）、要素とCSSの検査（`inspect`、`style`）、計測（`perf`）、動作確認（`doctor`、`selftest`）があります。
 
+Applicationの保存データ、Sources、Security、Elementsの詳細、Performanceの書き出しも使えます。
+
+| コマンド | 対象 |
+|---|---|
+| `cookies` | HttpOnlyを含むCookieの一覧・設定・削除・全消去 |
+| `storage local` / `storage session` | localStorage / sessionStorageの一覧・取得・設定・削除・クリア |
+| `indexeddb` | DB・ストア・インデックス・レコード、ストアclear・DB削除 |
+| `cache` | Cache Storageの一覧・エントリ・テキスト本文・削除 |
+| `service-worker` | 登録一覧・update・登録解除 |
+| `storage-usage` / `storage-clear` | 使用量・クォータ、現在オリジンのサイトデータ消去 |
+| `sources` / `stylesheets` | スクリプト・スタイルシートの一覧とソース |
+| `security` | セキュリティ状態・暗号・証明書 |
+| `dom` / `listeners` / `accessibility` | outerHTML・ツリー・イベントリスナー・アクセシビリティ |
+| `trace --seconds 3 --out trace.json` | Performanceパネルに読み込むトレース |
+
+Security等で得られない情報は `null` です。
+
+保存データの変更・削除・登録解除・update・クリアには `--user-instructed` が必要です。Cookie値は既定で伏せ、Storage / IndexedDB / Cacheは秘密キー名やJWTの値を伏せます。`--reveal` で解除できます（network一覧・detailにも対応）。詳しい許可範囲と使用例は [スキル](skills/chrome-bridge/SKILL.md) を参照してください。
+
 全コマンドは `cb --help`、個別の使い方は `cb <コマンド> --help` で見られます。仕様は [docs/spec.md](docs/spec.md) にあります。
 
 ### エージェント用のスキル

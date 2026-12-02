@@ -39,13 +39,27 @@ const commandUsage = {
   key: 'cb key -b <sel> -t <id> <key> [--user-approved] [--allow-input]',
   debug: 'cb debug (start | stop) -b <sel> -t <id>',
   console: 'cb console -b <sel> -t <id> [--pattern RE] [--clear] [--json]',
-  network: 'cb network -b <sel> -t <id> [--pattern RE] [--clear] [--json] | --detail <requestId> [--max-chars N]',
+  network: 'cb network -b <sel> -t <id> [--pattern RE] [--clear] [--reveal] [--json] | --detail <requestId> [--max-chars N]',
   eval: 'cb eval -b <sel> -t <id> <式>',
   screenshot: 'cb screenshot -b <sel> -t <id> --out <path.png> [--full]',
   emulate: 'cb emulate -b <sel> -t <id> [--preset sp|tablet|pc] [--size WxH] [--dpr N] [--mobile] [--touch] [--color-scheme light|dark] [--reduced-motion] [--reset] [--json]',
   inspect: 'cb inspect -b <sel> -t <id> (--selector <css> | --ref N) [--props a,b,c] [--rules] [--json]',
   style: "cb style (add --css '<css>' | clear [--id <id>]) -b <sel> -t <id> [--json]",
   perf: 'cb perf -b <sel> -t <id> [--json]',
+  cookies: 'cb cookies [list | set --name NAME --value VALUE | delete --name NAME | clear] -b <sel> -t <id> [--url URL | --all] [--domain DOMAIN] [--path PATH] [--secure] [--http-only] [--same-site Strict|Lax|None] [--expires SECONDS] [--user-instructed] [--reveal] [--json]',
+  storage: 'cb storage (local|session) [list | get --key KEY | set --key KEY --value VALUE | delete --key KEY | clear] -b <sel> -t <id> [--user-instructed] [--reveal] [--json]',
+  indexeddb: 'cb indexeddb [list | schema --database DB | records --database DB --store STORE [--index INDEX] [--skip N] [--limit N] | clear --database DB --store STORE | delete --database DB] -b <sel> -t <id> [--user-instructed] [--reveal] [--json]',
+  cache: 'cb cache [list | entries --cache-id ID [--skip N] [--limit N] | body --cache-id ID --url URL [--max-chars N] | delete --cache-id ID | delete-entry --cache-id ID --url URL] -b <sel> -t <id> [--user-instructed] [--reveal] [--json]',
+  'service-worker': 'cb service-worker [list | unregister --scope URL | update --scope URL] -b <sel> -t <id> [--user-instructed] [--json]',
+  'storage-usage': 'cb storage-usage -b <sel> -t <id> [--json]',
+  'storage-clear': 'cb storage-clear -b <sel> -t <id> [--types TYPES] --user-instructed [--json]',
+  sources: 'cb sources [list | get (--script-id ID | --url URL)] -b <sel> -t <id> [--max-chars N] [--json]',
+  stylesheets: 'cb stylesheets [list | get (--style-sheet-id ID | --url URL)] -b <sel> -t <id> [--max-chars N] [--json]',
+  security: 'cb security -b <sel> -t <id> [--json]',
+  dom: 'cb dom -b <sel> -t <id> (--selector CSS | --ref N) [--depth N | --max-chars N] [--json]',
+  listeners: 'cb listeners -b <sel> -t <id> (--selector CSS | --ref N) [--json]',
+  accessibility: 'cb accessibility -b <sel> -t <id> (--selector CSS | --ref N) [--json]',
+  trace: 'cb trace -b <sel> -t <id> --seconds N --out PATH.json [--json]',
   doctor: 'cb doctor [--json]',
   selftest: 'cb selftest -b <sel>',
   activate: 'cb activate -b <sel> -t <id>',
@@ -402,6 +416,110 @@ function install() {
   ].join('\n'));
 }
 
+
+async function runPanelCommand(command, argv, entries, common) {
+  const configs = {
+    cookies: { actions: { list: ['url', 'all'], set: ['name', 'value', 'url', 'domain', 'path', 'secure', 'http-only', 'same-site', 'expires'], delete: ['name', 'url', 'domain', 'path'], clear: [] }, reveal: true, mutate: ['set', 'delete', 'clear'] },
+    storage: { actions: { list: [], get: ['key'], set: ['key', 'value'], delete: ['key'], clear: [] }, reveal: true, mutate: ['set', 'delete', 'clear'] },
+    indexeddb: { actions: { list: [], schema: ['database'], records: ['database', 'store', 'index', 'skip', 'limit'], clear: ['database', 'store'], delete: ['database'] }, reveal: true, mutate: ['clear', 'delete'] },
+    cache: { actions: { list: [], entries: ['cache-id', 'skip', 'limit'], body: ['cache-id', 'url', 'max-chars'], delete: ['cache-id'], 'delete-entry': ['cache-id', 'url'] }, reveal: true, mutate: ['delete', 'delete-entry'] },
+    'service-worker': { cmd: 'serviceWorker', actions: { list: [], unregister: ['scope'], update: ['scope'] }, mutate: ['unregister', 'update'] },
+    'storage-usage': { cmd: 'storageUsage', options: [] },
+    'storage-clear': { cmd: 'storageClear', options: ['types'], mutation: true },
+    sources: { actions: { list: [], get: ['script-id', 'url', 'max-chars'] } },
+    stylesheets: { actions: { list: [], get: ['style-sheet-id', 'url', 'max-chars'] } },
+    security: { options: [] },
+    dom: { options: ['selector', 'ref', 'depth', 'max-chars'], target: true },
+    listeners: { options: ['selector', 'ref'], target: true },
+    accessibility: { options: ['selector', 'ref'], target: true },
+    trace: { options: ['seconds', 'out'], file: true },
+  };
+  const config = configs[command];
+  if (!config) return false;
+  const bools = new Set(['all', 'secure', 'http-only']);
+  const definitions = { ...common, '--json': true };
+  for (const name of new Set(config.options || Object.values(config.actions).flat())) definitions[`--${name}`] = bools.has(name) ? true : 'value';
+  if (config.reveal) definitions['--reveal'] = true;
+  if (config.mutate || config.mutation) definitions['--user-instructed'] = true;
+  const { options, positionals } = parseOptions(argv, definitions);
+  const args = { tabId: integer(options['-t'], '-t') };
+  if (!Number.isSafeInteger(args.tabId) || args.tabId < 0) usage('-t は0以上の整数で指定してください');
+  if (command === 'storage') {
+    args.area = positionals.shift();
+    if (!['local', 'session'].includes(args.area)) usage(`使い方: ${commandUsage[command]}`);
+  }
+  if (config.actions) {
+    args.action = positionals.shift() || 'list';
+    if (!Object.hasOwn(config.actions, args.action)) usage(`使い方: ${commandUsage[command]}`);
+  }
+  if (positionals.length) usage(`使い方: ${commandUsage[command]}`);
+  const allowed = config.options || config.actions[args.action];
+  for (const [flag, value] of Object.entries(options)) {
+    if (['-b', '-t', '--json', '--reveal', '--user-instructed'].includes(flag)) continue;
+    const name = flag.slice(2);
+    if (!allowed.includes(name)) usage(`${command} ${args.action || ''} に ${flag} は指定できません`);
+    if (!bools.has(name) && !['value', 'key'].includes(name) && !value.trim()) usage(`${flag} が空です`);
+    if (name === 'out') continue;
+    const key = name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+    args[key] = value;
+    if (['skip', 'limit', 'max-chars', 'depth', 'ref'].includes(name)) {
+      args[key] = integer(value, flag);
+      if (!Number.isSafeInteger(args[key]) || args[key] < 0 || (name === 'limit' && (args[key] === 0 || args[key] > 100)) || (name === 'depth' && args[key] > 10)) usage(`${flag} の範囲が不正です`);
+    } else if (['seconds', 'expires'].includes(name)) {
+      args[key] = Number(value);
+      if (!Number.isFinite(args[key]) || (name === 'seconds' && (args[key] <= 0 || args[key] > 10))) usage(`${flag} の範囲が不正です`);
+    }
+  }
+  const requireFlags = (...names) => { for (const name of names) if (options[`--${name}`] === undefined) usage(`--${name} が必要です`); };
+  if (command === 'cookies') {
+    if (args.all && args.url !== undefined) usage('--all と --url は併用できません');
+    if (['set', 'delete'].includes(args.action)) requireFlags('name');
+    if (args.action === 'set') requireFlags('value');
+    if (args.sameSite !== undefined && !['Strict', 'Lax', 'None'].includes(args.sameSite)) usage('--same-site は Strict / Lax / None です');
+  }
+  if (['cookies', 'cache', 'service-worker'].includes(command)) {
+    const name = command === 'service-worker' ? 'scope' : 'url';
+    if (args[name] !== undefined) {
+      let parsed;
+      try { parsed = new URL(args[name]); } catch { usage(`--${name} は絶対http(s) URLで指定してください`); }
+      if (!['http:', 'https:'].includes(parsed.protocol)) usage(`--${name} は絶対http(s) URLで指定してください`);
+    }
+  }
+  if (command === 'storage-clear' && args.types !== undefined) {
+    const types = new Set(['appcache', 'cookies', 'file_systems', 'indexeddb', 'local_storage', 'shader_cache', 'websql', 'service_workers', 'cache_storage', 'interest_groups', 'shared_storage', 'storage_buckets', 'all', 'other']);
+    if (args.types.split(',').some(type => !types.has(type))) usage('--types に不明なストレージ種類があります');
+  }
+  if (command === 'storage') {
+    if (['get', 'set', 'delete'].includes(args.action)) requireFlags('key');
+    if (args.action === 'set') requireFlags('value');
+  }
+  if (command === 'indexeddb' && args.action !== 'list') {
+    requireFlags('database');
+    if (['records', 'clear'].includes(args.action)) requireFlags('store');
+  }
+  if (command === 'cache' && args.action !== 'list') {
+    requireFlags('cache-id');
+    if (['body', 'delete-entry'].includes(args.action)) requireFlags('url');
+  }
+  if (command === 'service-worker' && args.action !== 'list') requireFlags('scope');
+  if (['sources', 'stylesheets'].includes(command) && args.action === 'get') {
+    const id = command === 'sources' ? 'script-id' : 'style-sheet-id';
+    if ((options[`--${id}`] !== undefined) === (args.url !== undefined)) usage(`--${id} または --url を1つ指定してください`);
+  }
+  if (config.target && (args.selector !== undefined) === (args.ref !== undefined)) usage('--selector または --ref を1つ指定してください');
+  if (command === 'dom' && args.depth !== undefined && args.maxChars !== undefined) usage('--depth と --max-chars は併用できません');
+  if (command === 'trace') requireFlags('seconds');
+  if (config.file) requireFlags('out');
+  if (options['--reveal']) args.reveal = true;
+  if (options['--user-instructed']) args.userInstructed = true;
+  const send = (cmd, requestArgs) => sendSelected(entries, options['-b'], cmd, requestArgs, options['--json']);
+  const result = config.file
+    ? await require('./export-file').writeExport(send, command, args, options['--out'])
+    : await send(config.cmd || command, args);
+  printResult(command, result, options['--json']);
+  return true;
+}
+
 async function main() {
   const [command, ...argv] = process.argv.slice(2);
   if (command === '--help' || command === 'help' || (Object.hasOwn(commandUsage, command) && argv.length === 1 && argv[0] === '--help')) {
@@ -459,6 +577,8 @@ async function main() {
     }
 
     const common = { '-b': 'value', '-t': 'value' };
+    if (await runPanelCommand(command, argv, entries, common)) return;
+
     if (command === 'open') {
       const { options, positionals } = parseOptions(argv, {
         '-b': 'value', '--tab': 'value', '--background': true, '--front': true, '--new': true,
@@ -711,12 +831,13 @@ async function main() {
     if (command === 'console' || command === 'network') {
       const { options, positionals } = parseOptions(argv, {
         ...common, '--pattern': 'value', '--clear': true, '--json': true,
-        ...(command === 'network' ? { '--detail': 'value', '--max-chars': 'value' } : {}),
+        ...(command === 'network' ? { '--detail': 'value', '--max-chars': 'value', '--reveal': true } : {}),
       });
       if (positionals.length) usage(`cb ${command} に位置引数はありません`);
       const args = { tabId: integer(options['-t'], '-t') };
       if (options['--pattern'] !== undefined) args.pattern = options['--pattern'];
       if (options['--clear']) args.clear = true;
+      if (options['--reveal']) args.reveal = true;
       if (options['--detail'] !== undefined) {
         if (!options['--detail'].trim() || options['--clear'] || options['--pattern'] !== undefined) usage('--detail は --pattern / --clear と同時に指定できず、空でない requestId が必要です');
         args.detail = options['--detail'];

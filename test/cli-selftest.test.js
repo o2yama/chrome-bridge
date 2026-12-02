@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(projectRoot, 'bin/cb');
 
-test('selftest runs every item in order and reports the result to the extension', async (t) => {
+test('selftest keeps old items and reports unsupported panel items as failures', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-bridge-selftest-'));
   const bridgeHome = path.join(temp, 'bridge');
   const runDir = path.join(bridgeHome, 'run');
@@ -81,6 +81,7 @@ test('selftest runs every item in order and reports the result to the extension'
           else result = { value: true };
         } else if (request.cmd === 'console') result = { messages: [{ level: 'log', text: 'selftest-console' }] };
         else if (request.cmd === 'network') result = { requests: [{ method: 'GET', url: 'http://127.0.0.1/probe' }] };
+        else if (request.cmd === 'storageUsage') error = { code: 'DEBUGGER_FAILED', message: 'fixture failed', detail: { cause: 'fixture CDP\nnot supported' } };
         else if (request.cmd === 'selftestResult') {
           reported = request.args;
           result = { verified: request.args };
@@ -100,11 +101,17 @@ test('selftest runs every item in order and reports the result to the extension'
   const result = await execFileAsync(cliPath, ['selftest', '-b', 'abababab'], {
     cwd: projectRoot,
     env: { ...process.env, CHROME_BRIDGE_HOME: bridgeHome },
-  });
-  const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 20);
-  assert.ok(lines.every((line) => line.endsWith('\tok')));
-  assert.deepEqual(reported, { chromeVersion: '142.0.7444.60', ok: true, failures: [] });
+  }).catch(error => error);
+  assert.equal(result.code, 1);
+  const lines = result.stdout.trim().split('\n').filter(line => /^[a-z][a-z-]+\t(?:ok|NG)/.test(line));
+  assert.equal(lines.length, 40);
+  assert.ok(lines.slice(0, 19).every((line) => line.endsWith('\tok')));
+  assert.equal(lines.at(-1), 'no-focus-steal\tok');
+  assert.equal(reported.ok, false);
+  assert.ok(reported.failures.includes('application-guards'));
+  assert.ok(reported.failures.includes('trace-export'));
+  assert.equal(reported.chromeVersion, '142.0.7444.60');
+  assert.ok(lines.some(line => line.includes('fixture CDP not supported')));
   assert.equal(requests.find((request) => request.cmd === 'open').args.front, undefined);
   assert.ok(requests.findIndex((request) => request.cmd === 'close') < requests.findIndex((request) => request.cmd === 'selftestResult'));
 });

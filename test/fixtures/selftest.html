@@ -8,6 +8,7 @@
     #hover-result { display: none; }
     #hover-target:hover + #hover-result { display: block; }
   </style>
+  <link rel="stylesheet" href="/bridge-panels/panels.css">
 </head>
 <body>
   <button id="xy" type="button" style="position:fixed;left:10px;top:10px;width:100px;height:30px;z-index:1000">座標クリック</button>
@@ -68,5 +69,6 @@
       return fetch('/probe').then(() => { document.body.dataset.fetched = 'true'; });
     };
   </script>
+  <script src="/bridge-panels/panels.js"></script>
 </body>
 </html>

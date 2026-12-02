@@ -292,3 +292,96 @@ clearの要求は `{"cmd":"style","args":{"tabId":123,"action":"clear","id":"UUI
 - clsはrecent inputによるshiftを除外し、1秒未満の間隔・最大5秒のセッションウィンドウで合計した最大値。観測対象が未対応ならnull、対応してshiftなしなら0。
 - fcpはfirst-contentful-paint、ttfbはnavigationのresponseStart - startTime。未観測の値はnull。LCPは取得時点の最新値で、読み込み中の最終値を保証しない。
 - resourceCountとtransferSizeはResource Timingに残るリソースの件数とtransferSizeの合計（byte）。navigationは含まない。バッファ上限やcross-originの公開制限により、ページの全通信量と一致するとは限らない。
+
+## DevTools全パネル対応（2026-12-03）
+
+既存のエンベロープ・タブ単位キュー・debug/emulateの共有接続を使う。依存パッケージ・manifest権限は増やさない。以下は最上位フレームを対象とする。新しい状態変更は拡張側で `userInstructed === true` を必須にし、省略/falseなら副作用の前に `INPUT_BLOCKED`。読み取りと診断記録の取得は確認不要。既存のstyle/eval等の扱いは変えない。
+
+### CLIと要求
+
+全コマンドで `-b <sel> -t <id> [--json]` が使える。各 `--help` は接続なしで成功する。成功0、拡張エラー1、CLI引数誤り2を維持する。ハイフンの引数はcamelCaseに対応する。
+
+```
+cb cookies [list] [--url URL | --all] [--reveal]
+cb cookies set --name NAME --value VALUE [--url URL] [--domain DOMAIN] [--path PATH] [--secure] [--http-only] [--same-site Strict|Lax|None] [--expires SECONDS] --user-instructed
+cb cookies delete --name NAME [--url URL] [--domain DOMAIN] [--path PATH] --user-instructed
+cb cookies clear --user-instructed
+cb storage (local|session) [list | get --key KEY | set --key KEY --value VALUE | delete --key KEY | clear] [--reveal] [--user-instructed]
+cb indexeddb [list | schema --database DB | records --database DB --store STORE [--index INDEX] [--skip N] [--limit N] | clear --database DB --store STORE | delete --database DB] [--reveal] [--user-instructed]
+cb cache [list | entries --cache-id ID [--skip N] [--limit N] | body --cache-id ID --url URL [--max-chars N] | delete --cache-id ID | delete-entry --cache-id ID --url URL] [--reveal] [--user-instructed]
+cb service-worker [list | unregister --scope URL | update --scope URL] [--user-instructed]
+cb storage-usage
+cb storage-clear [--types TYPES] --user-instructed
+cb sources [list | get (--script-id ID | --url URL)] [--max-chars N]
+cb stylesheets [list | get (--style-sheet-id ID | --url URL)] [--max-chars N]
+cb security
+cb dom (--selector CSS | --ref N) [--depth N | --max-chars N]
+cb listeners (--selector CSS | --ref N)
+cb accessibility (--selector CSS | --ref N)
+cb trace --seconds N --out PATH.json
+cb network [既存の引数] [--reveal]
+```
+
+拡張cmdは順に `cookies`, `storage`, `indexeddb`, `cache`, `serviceWorker`, `storageUsage`, `storageClear`, `sources`, `stylesheets`, `security`, `dom`, `listeners`, `accessibility`, `trace`。サブコマンドは `action`（省略はlist）。storageの種類は `area:local|session`。すべてtabId必須。storageClearの `types` はCDP StorageTypeのカンマ区切り、既定all。範囲は対象タブの現在のオリジン。cookies clearだけは対象ブラウザコンテキストの全Cookieを消す。
+
+### 値の伏せ方と上限
+
+- Cookieは既定でvalueを `{length:N}` に置換し、name/domain/path/expires/httpOnly/secure/sameSite/size等の属性を維持する。`reveal:true` は元のvalueを返す。
+- Storage/IndexedDB/Cacheは通常値を返す。名前にtoken/secret/password/passwd/auth/session/jwt/credential/api-key（api_key/apikeyも）を含む項目、またはeyJで始まる3区間のbase64url値は `{length:N}` に伏せる。JSONオブジェクト・配列は再帰的に判定する。Cookie含め判定を1つの関数に集約し、networkの既存ヘッダー/クエリ判定もその関数のモードで扱う。
+- networkはURL/ヘッダーの生データをメモリに保持し、返却時に既存規則で伏せる。`reveal:true` で一覧/detailの伏せを解除する。既定の本文非redactionと1000件上限を維持し、clear/stop/detachで生データも破棄する。
+- テキスト取得は既定maxChars=20000、0以上の整数、実効上限100000字。`totalChars` と `truncated` を返す。大きい一覧は最大1000件、`total` と `truncated`。records/entriesのskipは既定0、limitは既定20・最大100。取得範囲と続きの有無を返す。単一値・ネストも応答サイズを制限し、切り詰めを明示する。
+
+### Application
+
+- cookies listは `Network.getCookies`（url省略なら現在URL）、allは `Network.getAllCookies`、set/deleteはNetworkドメイン、clearは `Storage.clearCookies`。対象タブのコンテキストを使い、シークレットから通常コンテキストへフォールバックしない。結果は `{cookies,total,truncated}`、変更は `{set:true}` / `{deleted:true}` / `{cleared:true}`。
+- storageはCDP DOMStorage。最上位フレームのstorageKeyを `Storage.getStorageKeyForFrame` から解決し、対応するstorageIdを使う。結果は `{entries:[{key,value}],total,truncated}` またはgetの `{key,value,found}`。
+- indexeddbはIndexedDBの名前/schema/data取得、clearObjectStore/deleteDatabase。storageKeyを優先し、CDP RemoteObjectのレコード値を値として取り出す。結果は `{databases,total,truncated}` / `{database}` / `{entries,skip,limit,hasMore,truncated}`。
+- cacheはCacheStorageの名前/entries/cachedResponse/deleteCache/deleteEntry。結果は `{caches,total,truncated}` / `{entries,total,skip,limit,truncated}` / `{body,totalChars,truncated,bodyUnavailable?}`。bodyはnetworkと同じテキストMIME判定、バイナリはnull。
+- serviceWorkerはServiceWorkerドメインのイベントから登録・versionを収集し、対象オリジンのscopeに限定する。結果は `{registrations:[{registrationId,scope,scriptURL,status,runningStatus}],total,truncated}`。unregister/updateも対象オリジンの登録scopeだけを許可する。
+- storageUsageは `{origin,usage,quota,usageBreakdown}`。storageClearは `{origin,types,cleared:true}`。
+
+### Sources / Security / Elements / Console
+
+- sourcesはDebugger.scriptParsed、stylesheetsはCSS.styleSheetAddedをenable前から収集。一覧は `{scripts:[{scriptId,url,length}],total,truncated}` / `{stylesheets:[{styleSheetId,url,length}],total,truncated}`。chrome-extension://と拡張isolated worldを除外する。getは `{scriptId|styleSheetId,url,source,totalChars,truncated}`。URLが複数に一致したらBAD_ARGS。IDは現在のdocumentでのみ有効、見つからなければ `NO_SUCH_RESOURCE`。
+- securityはSecurity.visibleSecurityStateChanged等のCDP情報。`{securityState,protocol,keyExchange,cipher,certificate:{subject,issuer,validFrom,validTo,san}}`。得られない情報はnull。HTTPSという理由だけで証明書の検証成功を断定しない。
+- dom/listeners/accessibilityはinspect同様にselector/refをisolated worldの対象から解決し、DOMに属性を足さない。対象なしは `{count:0,element:null}`、期限切れrefはSTALE_REF。domは `{count,element,outerHTML,totalChars,truncated}`、depth指定時は `{count,element,tree,total,truncated}`。depthは0〜10、最大1000ノード。listenersは `{count,element,listeners,total,truncated}`、type/useCapture/passive/once/scriptId/lineNumber/columnNumber等を返す。accessibilityは `{count,element,nodes,total,truncated}`、role/name/value/properties（状態）を返す。DOM書き換えは追加しない。
+- consoleのRuntime.exceptionThrown/Log.entryAddedは実装済み。今回selftestで未捕捉例外とブラウザログの取得を回帰確認する。
+
+### Performanceと大容量転送
+
+- traceのsecondsは必須、有限の0より大きい数で最大10秒。TracingでJSONを収集する。タブキュー内で共有接続を使い、finallyでイベントリスナーと使ったドメインを解放する。Runtimeがdebugで有効ならdisableしない。
+- 大容量の本文を単一Native Messaging応答に載せない。traceの結果は `{transferId,totalChars}`。内部cmd `exportRead {tabId,transferId,offset}` は最大65536字の `{chunk,nextOffset,done}`、`exportRelease {tabId,transferId}` は `{released:true}`。IDは生成元タブに拘束し、読出しは切断後も可能。5分で期限切れ、タブ終了・拡張reloadでも破棄。最大128MiB相当の文字数まで保持し、超えたら `RESOURCE_LIMIT` として不完全ファイルを成功扱いしない。
+- CLIのoutは必須。本文を逐次ファイルへ書き、成功時stdoutには `{path,size}` のみ。失敗時は今回作成した一時ファイルを掃除し、既存の出力ファイルは成功まで置き換えない。完了/失敗のいずれもexportReleaseする。
+- hostの通常30秒timeoutは維持し、traceのみ120秒（明示のテスト用timeout設定は尊重）。拡張側も終了待ちを有限にし、失敗/切断/時間切れで解放する。追加エラーは `NO_SUCH_RESOURCE` / `RESOURCE_LIMIT`、不正引数BAD_ARGS、CDP失敗DEBUGGER_FAILED、待機期限TIMEOUT。
+
+### テストと実機で確認した事実
+
+node --testで引数・ガード・redaction/reveal・接続共有/失敗時解放・イベント収集・大容量分割・CLI help/終了コードを確認する。selftestはtest/fixturesと一時HTTPサーバーでCookie（HttpOnlyはSet-Cookie）、Storage/IndexedDB/Cache/SW、Sources、Security、DOM/AX/listeners、console例外/ログ、traceを実測し、後片付けする。Cookie全消去は通常プロファイルで実行せず、単体テストまたは専用の隔離コンテキストで検証する。接続全ブラウザでreload後に実行する。
+
+実機の確認結果・制約は検証後ここに追記する。
+
+#### 実機のドメイン制限と代替経路（2026-12-03）
+
+Chrome 158.0.8127.89 の chrome.debugger 接続で `IndexedDB.enable`、`Security.enable` が `-32601 ... wasn't found` を返すことを確認。公式の[利用可能ドメイン](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted-domains)にもIndexedDB・Security・ServiceWorkerは含まれない。権限を増やしても利用可能にはならない。
+
+- IndexedDBドメインが使えない環境では、CDPで作った最上位フレームのisolated worldから標準IndexedDB APIを呼ぶ。DB一覧はdatabases()、schemaは既存DBを開いて抽出、recordsはcursorでskip/limit、clear/deleteは前述のガード必須。同名DBがなければ新規作成せずNO_SUCH_RESOURCE、blockedは有限待機でエラー。JSONで表せない値はその制約を明示する。
+- ServiceWorkerドメインが使えなければ、同じisolated worldのnavigator.serviceWorker.getRegistrations()/update()/unregister()を用いる。scopeとscriptURLとstateを返し、CDPでしか分からないrunningStatusはnull。変更ガード・オリジン制限は同一。
+- Securityドメインが使えなければ、既存debug中に記録した現在documentのNetwork.responseReceived.securityDetailsがあれば使う。取得のためのリロードやfetchはしない。HTTPはinsecure、HTTPSで検証結果を取れなければsecurityStateはnull、取れない各証明書/暗号項目もnull、unavailableで理由を返す。
+- HeapProfilerはchrome.debuggerで利用できないため、heapコマンドは提供しない。
+
+IndexedDBの標準deleteDatabase()は、他の接続によるblocked後に取り消すAPIがない。待機期限を超えた場合はTIMEOUTのdetail.pendingMayComplete=trueで通知し、その後に接続が閉じると、明示的に許可された削除が完了し得る。通常読み取りはDB不存在のonupgradeneededをabortし、新しいDBを作らない。
+
+追加実測: `DOMStorage.enable` も同じChromeで `-32601 ... wasn't found`。localStorage/sessionStorageはその場合CDP isolated world内の標準Storage APIへ切り替える。対象は最上位フレーム、既存のguard/redaction/上限は共通とする。`DOMDebugger.getEventListeners` はisolated worldのobjectIdではページ本体のリスナーが見えず、DOM.resolveNodeでmain worldのobjectIdに変換すると取得できた。
+
+#### 最終検証（2026-12-03）
+
+- `node --test`: **103/103成功**（skipなし）。`git diff --check` 成功。依存パッケージ・manifest権限の変更なし。
+- 接続中の全ブラウザは **Google Chrome 158.0.8127.89の1プロファイル**。`cb reload` 後の `cb selftest` は通常・シークレットの両コンテキストで **40/40成功、終了コード0**。テスト中のタブ一覧で各コンテキストを確認した。
+- 通常コンテキストのHttpOnly Cookieは一時サーバーのSet-Cookieで作成し、属性と既定redaction/revealを確認。全変更ガード、local/sessionStorage全操作、IndexedDB schema/index/ページング/clear/delete、Cache本文/削除、SW update/unregister、使用量と種類指定clearを確認した。
+- Sources/CSSの一覧・IDとURLによるソース取得、DOMのref/selector/深さ、main worldのイベントリスナー、AX、例外とブラウザログ、network reveal、debug/emulate共有、trace JSONの保存・再読込も成功。最後に自分で作ったタブを閉じ、debug接続と一時サーバーを解放した。
+- CacheStorage.requestEntriesのpathFilterはpathname部分一致として扱う。完全URLでは本文のエントリ検索に失敗し、pathnameにすると取得できた。
+- HTTPSの追加確認では、記録前のSecurity情報がすべてnullになる場合があった。自分で開いたexample.comタブでdebug start後に明示的にリロードするとsecure/TLS 1.3/AES_128_GCMとsubject/issuer/validity/SANを取得できた。securityコマンド自身はリロードしない。TLS 1.3の空keyExchangeはkeyExchangeGroupを使い、両方なければnull。
+- 本人がシークレット実行を有効化し、incognitoAllowed:trueを確認。自分で作成したシークレット窓で全40項目とCookie分離13項目が成功。同一オリジン・同名HttpOnly Cookieに異なるテスト値を設定し、URL指定/all、既定伏せ/reveal、set/deleteの相互非干渉を確認した。通常プロファイルの既存Cookieは消さず、テストCookieだけ削除。作成した窓・タブ・一時HTTPサーバーも終了した。
+- IndexedDBのJSON以外の構造化複製値（Blob/Map等）は型・サイズ等の要約となり、`serializationLimited:true`。Service Workerの代替APIではregistrationId/runningStatusはnull。SW update/unregisterも取消APIがなく、TIMEOUTでpendingMayComplete=trueなら処理が後から完了し得る。
+
+変更ファイルと検証ログは [検証記録](devtools-verification-2026-12-03.md) を参照。

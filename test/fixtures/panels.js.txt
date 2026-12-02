@@ -1,0 +1,32 @@
+window.bridgePanelsFixture = true;
+window.prepareBridgePanels = async () => {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('bridge-selftest', 1);
+    request.onupgradeneeded = () => {
+      const store = request.result.createObjectStore('items', { keyPath: 'id' });
+      store.createIndex('label', 'label');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise((resolve, reject) => {
+    const transaction = db.transaction('items', 'readwrite');
+    const store = transaction.objectStore('items');
+    store.put({ id: 1, label: 'first', token: 'private-fixture', ordinary: 'visible-fixture' });
+    store.put({ id: 2, label: 'second', ordinary: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.signature' });
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error);
+  });
+  db.close();
+  const cache = await caches.open('bridge-selftest');
+  await cache.put('/bridge-panels/data', new Response(JSON.stringify({ ordinary: 'visible-fixture', token: 'private-fixture' }), { headers: { 'Content-Type': 'application/json' } }));
+  await cache.put('/bridge-panels/binary', new Response(new Uint8Array([0, 1, 2]), { headers: { 'Content-Type': 'application/octet-stream' } }));
+  const registration = await navigator.serviceWorker.register('/bridge-panels/sw.js', { scope: '/bridge-panels/' });
+  const worker = registration.installing || registration.waiting || registration.active;
+  if (worker && worker.state !== 'activated') await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('worker activation timeout')), 5000);
+    worker.addEventListener('statechange', () => { if (worker.state === 'activated') { clearTimeout(timer); resolve(); } });
+  });
+  return true;
+};
+window.emitBridgeException = () => setTimeout(() => { throw new Error('bridge-uncaught-fixture'); }, 0);

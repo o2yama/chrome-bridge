@@ -115,8 +115,14 @@ test('host relays requests, enriches hello, times out, and removes its socket on
   assert.deepEqual(await nextCliMessage(), {
     id: 'slow-1',
     ok: false,
-    error: { code: 'TIMEOUT', message: '拡張機能から30秒以内に応答がありませんでした' },
+    error: { code: 'TIMEOUT', message: '拡張機能から0.08秒以内に応答がありませんでした' },
   });
+
+  socket.write(`${JSON.stringify({ id: 'trace-timeout', cmd: 'trace', args: { tabId: 7 } })}\n`);
+  await nextNativeMessage();
+  const traceTimeout = await nextCliMessage();
+  assert.equal(traceTimeout.error.code, 'TIMEOUT');
+  assert.match(traceTimeout.error.message, /0\.08秒/);
 
   const exited = new Promise((resolve) => child.once('exit', resolve));
   child.stdin.end();

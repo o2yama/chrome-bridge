@@ -433,3 +433,111 @@ test('CLI help includes new commands without connecting to a browser', async () 
   assert.equal(specific.code, 0, specific.stderr);
   assert.match(specific.stdout, /--preset sp\|tablet\|pc/);
 });
+
+test('CLI validates and forwards every panel command and reveal', async (t) => {
+  fs.mkdirSync(path.join(projectRoot, 'tmp'), { recursive: true });
+  const temp = fs.mkdtempSync(path.join(projectRoot, 'tmp', 'cbp-'));
+  fs.mkdirSync(path.join(temp, 'run'));
+  const requests = [];
+  const server = await startFakeHost(path.join(temp, 'run', '1.sock'), hello('panels', 'Panels'), request => {
+    requests.push(request);
+    return { received: request.cmd };
+  });
+  t.after(() => { server.close(); fs.rmSync(temp, { recursive: true, force: true }); });
+  const cases = [
+    [['cookies', '--all', '--reveal'], 'cookies', { action: 'list', all: true, reveal: true }],
+    [['cookies', 'set', '--name', 'n', '--value', '', '--domain', 'example.com', '--path', '/', '--http-only', '--secure', '--same-site', 'Lax', '--expires', '123', '--user-instructed'], 'cookies', { action: 'set', name: 'n', value: '', domain: 'example.com', path: '/', httpOnly: true, secure: true, sameSite: 'Lax', expires: 123, userInstructed: true }],
+    [['cookies', 'delete', '--name', 'n', '--url', 'https://example.com'], 'cookies', { action: 'delete', name: 'n', url: 'https://example.com' }],
+    [['cookies', 'clear', '--user-instructed'], 'cookies', { action: 'clear', userInstructed: true }],
+    [['storage', 'local', 'get', '--key', 'token', '--reveal'], 'storage', { area: 'local', action: 'get', key: 'token', reveal: true }],
+    [['storage', 'session', 'set', '--key', '', '--value', '', '--user-instructed'], 'storage', { area: 'session', action: 'set', key: '', value: '', userInstructed: true }],
+    [['indexeddb', 'records', '--database', 'db', '--store', 'items', '--index', 'idx', '--skip', '2', '--limit', '3'], 'indexeddb', { action: 'records', database: 'db', store: 'items', index: 'idx', skip: 2, limit: 3 }],
+    [['cache', 'body', '--cache-id', '1', '--url', 'https://example.com', '--max-chars', '0'], 'cache', { action: 'body', cacheId: '1', url: 'https://example.com', maxChars: 0 }],
+    [['service-worker', 'update', '--scope', 'https://example.com/', '--user-instructed'], 'serviceWorker', { action: 'update', scope: 'https://example.com/', userInstructed: true }],
+    [['storage-usage'], 'storageUsage', {}],
+    [['storage-clear', '--types', 'local_storage', '--user-instructed'], 'storageClear', { types: 'local_storage', userInstructed: true }],
+    [['sources', 'get', '--script-id', '12', '--max-chars', '4'], 'sources', { action: 'get', scriptId: '12', maxChars: 4 }],
+    [['stylesheets', 'get', '--url', 'https://example.com/style.css'], 'stylesheets', { action: 'get', url: 'https://example.com/style.css' }],
+    [['sources', 'get', '--url', 'file:///project/app.js'], 'sources', { action: 'get', url: 'file:///project/app.js' }],
+    [['stylesheets', 'get', '--url', 'injected-style'], 'stylesheets', { action: 'get', url: 'injected-style' }],
+    [['storage-clear', '--types', 'local_storage,indexeddb', '--user-instructed'], 'storageClear', { types: 'local_storage,indexeddb', userInstructed: true }],
+    [['security'], 'security', {}],
+    [['dom', '--selector', 'body', '--depth', '2'], 'dom', { selector: 'body', depth: 2 }],
+    [['listeners', '--ref', '0'], 'listeners', { ref: 0 }],
+    [['accessibility', '--selector', 'button'], 'accessibility', { selector: 'button' }],
+    [['network', '--reveal'], 'network', { reveal: true }],
+    [['network', '--detail', '1', '--reveal'], 'network', { detail: '1', reveal: true }],
+  ];
+  for (const [argv, cmd, args] of cases) {
+    const result = await runCli([...argv, '-t', '8', '--json'], temp);
+    assert.equal(result.code, 0, `${argv.join(' ')}: ${result.stderr}`);
+    assert.equal(requests.at(-1).cmd, cmd);
+    assert.deepEqual(requests.at(-1).args, { tabId: 8, ...args });
+  }
+  const invalid = [
+    ['cookies', '--url', '/relative'], ['cookies', '--url', 'file:///tmp/cookie'],
+    ['cookies', '--url', 'https://'], ['cache', 'body', '--cache-id', 'id', '--url', 'relative'],
+    ['cache', 'delete-entry', '--cache-id', 'id', '--url', 'javascript:alert(1)', '--user-instructed'],
+    ['service-worker', 'update', '--scope', 'ftp://example.com/'], ['service-worker', 'unregister', '--scope', '/relative'],
+    ['storage-clear', '--types', 'unknown', '--user-instructed'], ['storage-clear', '--types', 'local_storage,', '--user-instructed'],
+    ['cookies', 'set', '--name', 'n', '--value', 'v', '--expires', 'NaN'],
+    ['cookies', 'set', '--name', 'n', '--value', 'v', '--expires', 'Infinity'],
+    ['cookies', '--all', '--url', 'https://example.com'], ['cookies', 'set', '--name', 'n'],
+    ['cookies', 'clear', '--name', 'n'], ['cookies', 'set', '--name', 'n', '--value', 'v', '--same-site', 'bad'],
+    ['storage', 'invalid'], ['storage', 'local', 'set', '--key', 'x'], ['storage', 'local', 'list', '--key', 'x'],
+    ['indexeddb', 'records', '--database', 'db'], ['indexeddb', 'records', '--database', 'db', '--store', 's', '--limit', '101'],
+    ['cache', 'body', '--cache-id', 'id'], ['cache', 'list', '--skip', '2'], ['service-worker', 'unregister'],
+    ['sources', 'get'], ['sources', 'get', '--script-id', '1', '--url', 'https://example.com'],
+    ['stylesheets', '--max-chars', '2'], ['dom', '--selector', 'a', '--ref', '1'],
+    ['dom', '--selector', 'a', '--depth', '11'], ['dom', '--selector', 'a', '--depth', '1', '--max-chars', '2'],
+    ['listeners', '--ref', '-1'], ['accessibility'], ['security', 'extra'], ['trace', '--seconds', '0', '--out', 'a'],
+    ['trace', '--seconds', '11', '--out', 'a'], ['trace', '--seconds', '1'],
+  ];
+  const before = requests.length;
+  for (const argv of invalid) {
+    const result = await runCli([...argv, '-t', '8'], temp);
+    assert.equal(result.code, 2, `${argv.join(' ')}: ${result.stderr}`);
+  }
+  assert.equal(requests.length, before);
+  for (const command of ['cookies', 'storage', 'indexeddb', 'cache', 'service-worker', 'storage-usage', 'storage-clear', 'sources', 'stylesheets', 'security', 'dom', 'listeners', 'accessibility', 'trace']) {
+    const result = await runCli([command, '--help'], path.join(temp, 'missing'));
+    assert.equal(result.code, 0, result.stderr);
+    assert(result.stdout.includes(`cb ${command}`));
+  }
+});
+
+test('trace streams Unicode exports atomically and releases on success and failure', async (t) => {
+  fs.mkdirSync(path.join(projectRoot, 'tmp'), { recursive: true });
+  const temp = fs.mkdtempSync(path.join(projectRoot, 'tmp', 'cbe-'));
+  fs.mkdirSync(path.join(temp, 'run'));
+  const source = 'a'.repeat(65535) + '🌈' + '日本語';
+  const requests = [];
+  let failRead = false;
+  const server = await startFakeHost(path.join(temp, 'run', '1.sock'), hello('exports', 'Exports'), request => {
+    requests.push(request);
+    if (request.cmd === 'trace') return { transferId: 'transfer', totalChars: source.length };
+    if (request.cmd === 'exportRead') {
+      if (failRead) return { error: { code: 'NO_SUCH_RESOURCE', message: 'expired' } };
+      const chunk = source.slice(request.args.offset, request.args.offset + 65536);
+      const nextOffset = request.args.offset + chunk.length;
+      return { chunk, nextOffset, done: nextOffset === source.length };
+    }
+    return { released: true };
+  });
+  t.after(() => { server.close(); fs.rmSync(temp, { recursive: true, force: true }); });
+  const out = path.join(temp, 'export.json');
+  {
+    const result = await runCli(['trace', '-t', '8', '--out', out, '--seconds', '0.1'], temp);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(fs.readFileSync(out, 'utf8'), source);
+    assert.deepEqual(JSON.parse(result.stdout), { path: out, size: Buffer.byteLength(source) });
+    assert.equal(requests.at(-1).cmd, 'exportRelease');
+  }
+  failRead = true;
+  const failed = await runCli(['trace', '-t', '8', '--out', out, '--seconds', '0.1', '--json'], temp);
+  assert.equal(failed.code, 1);
+  assert.equal(JSON.parse(failed.stderr).code, 'NO_SUCH_RESOURCE');
+  assert.equal(fs.readFileSync(out, 'utf8'), source);
+  assert.equal(requests.at(-1).cmd, 'exportRelease');
+  assert(!fs.readdirSync(temp).some(name => name.endsWith('.part')));
+});

@@ -12,7 +12,7 @@
     "host/host.js",
     "extension/",
     "skills/",
-    "test/fixtures/selftest.html",
+    "test/fixtures/",
     "README.md",
     "LICENSE"
   ],

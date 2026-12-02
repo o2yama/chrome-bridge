@@ -126,9 +126,9 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
     const previous = state.pending.get(params.requestId);
     if (previous && params.redirectResponse) previous.status = params.redirectResponse.status;
     const record = {
-      requestId: params.requestId, method: params.request.method, url: redactUrl(params.request.url),
+      requestId: params.requestId, method: params.request.method, url: params.request.url,
       status: null, type: params.type || "", at, failed: false,
-      requestHeaders: redactHeaders(params.request.headers), responseHeaders: {}, mimeType: "",
+      requestHeaders: { ...params.request.headers }, responseHeaders: {}, mimeType: "",
     };
     const extra = state.extra.get(params.requestId);
     if (extra) {
@@ -145,14 +145,18 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
     if (record) {
       record.status = params.response.status;
       record.type = params.type;
-      record.responseHeaders = { ...redactHeaders(params.response.headers), ...record.responseHeaders };
+      record.responseHeaders = { ...params.response.headers, ...record.responseHeaders };
       record.mimeType = params.response.mimeType || "";
+      if (params.type === "Document") {
+        record.securityDetails = params.response.securityDetails || null;
+        record.securityState = params.response.securityState || null;
+      }
     }
   } else if (method === "Network.requestWillBeSentExtraInfo" || method === "Network.responseReceivedExtraInfo") {
     const record = state.requests.find((item) => item.requestId === params.requestId);
     const extra = record || state.extra.get(params.requestId) || {};
     const key = method === "Network.requestWillBeSentExtraInfo" ? "requestHeaders" : "responseHeaders";
-    extra[key] = { ...extra[key], ...redactHeaders(params.headers) };
+    extra[key] = { ...extra[key], ...params.headers };
     if (params.statusCode !== undefined) extra.status = params.statusCode;
     if (!record) {
       state.extra.set(params.requestId, extra);
@@ -175,7 +179,7 @@ function debugRecords(args, kind) {
   }
   const state = debugConnections.get(tabId);
   if (!state) throw new BridgeError("NOT_DEBUGGING", "デバッグを開始していません", { tabId });
-  const records = state[kind].filter((item) => !pattern || pattern.test(kind === "messages" ? item.text : item.url)).map((item) => kind === "requests" ? networkSummary(item) : ({ ...item }));
+  const records = state[kind].filter((item) => !pattern || pattern.test(kind === "messages" ? item.text : args.reveal ? item.url : redactUrl(item.url))).map((item) => kind === "requests" ? networkSummary(item, args.reveal) : ({ ...item }));
   if (args.clear) {
     state[kind] = [];
     if (kind === "requests") { state.pending.clear(); state.extra.clear(); }
@@ -183,11 +187,19 @@ function debugRecords(args, kind) {
   return { [kind]: records };
 }
 
+function shouldRedactValue(name, value, mode = "storage") {
+  if (mode === "cookie") return true;
+  if (mode === "query") return /token|key|secret|code|password/i.test(name);
+  if (mode === "header") return /^(?:authorization|proxy-authorization|cookie|set-cookie)$/i.test(name) || /^x-.*token/i.test(name) || /api[-_]?key/i.test(name);
+  return /token|secret|password|passwd|auth|session|jwt|credential|api[-_]?key/i.test(name) ||
+    (typeof value === "string" && /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value));
+}
+
 function redactUrl(value) {
   try {
     const url = new URL(value);
     for (const name of [...url.searchParams.keys()]) {
-      if (/token|key|secret|code|password/i.test(name)) url.searchParams.set(name, "[redacted]");
+      if (shouldRedactValue(name, null, "query")) url.searchParams.set(name, "[redacted]");
     }
     if (url.username) url.username = "[redacted]";
     if (url.password) url.password = "[redacted]";
@@ -202,7 +214,7 @@ function redactUrl(value) {
       const name = part.split("=", 1)[0];
       let decoded = name;
       try { decoded = decodeURIComponent(name.replace(/\+/g, " ")); } catch {}
-      return /token|key|secret|code|password/i.test(decoded) ? `${name}=[redacted]` : part;
+      return shouldRedactValue(decoded, null, "query") ? `${name}=[redacted]` : part;
     }).join("&");
     return `${source.slice(0, queryStart + 1)}${query}${source.slice(queryEnd)}`;
   }
@@ -210,7 +222,7 @@ function redactUrl(value) {
 
 function redactHeaders(headers = {}) {
   return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name,
-    /^(?:authorization|proxy-authorization|cookie|set-cookie)$/i.test(name) || /^x-.*token/i.test(name) || /api[-_]?key/i.test(name)
+    shouldRedactValue(name, value, "header")
       ? "[redacted]"
       : /^(?:location|content-location|referer|referrer)$/i.test(name)
         ? redactUrl(String(value))
@@ -218,12 +230,13 @@ function redactHeaders(headers = {}) {
   ]));
 }
 
-function networkSummary(record) {
+function networkSummary(record, reveal = false) {
   const { requestId, method, url, status, type, at, failed } = record;
-  return { requestId, method, url, status, type, at, failed };
+  return { requestId, method, url: reveal ? url : redactUrl(url), status, type, at, failed };
 }
 
 async function network(args) {
+  requireBooleanIfPresent(args, "reveal");
   if (args.detail === undefined) {
     if (args.maxChars !== undefined) badArgs("maxCharsにはdetailが必要です");
     return debugRecords(args, "requests");
@@ -231,14 +244,15 @@ async function network(args) {
   const tabId = requireTabId(args);
   if (typeof args.detail !== "string" || !args.detail) badArgs("detailが不正です");
   if (args.clear !== undefined || args.pattern !== undefined) badArgs("detailとclear/patternは併用できません");
-  const maxChars = args.maxChars === undefined ? 20000 : args.maxChars;
+  let maxChars = args.maxChars === undefined ? 20000 : args.maxChars;
   if (!Number.isSafeInteger(maxChars) || maxChars < 0) badArgs("maxCharsが不正です");
+  maxChars = Math.min(maxChars, 100000);
   return serializeDebugger(tabId, async () => {
     const state = debugConnections.get(tabId);
     if (!state) throw new BridgeError("NOT_DEBUGGING", "デバッグを開始していません", { tabId });
     const record = state.requests.find((item) => item.requestId === args.detail);
     if (!record) throw new BridgeError("NO_SUCH_REQUEST", "記録されたリクエストがありません", { requestId: args.detail });
-    const result = { ...networkSummary(record), requestHeaders: { ...record.requestHeaders }, responseHeaders: { ...record.responseHeaders }, mimeType: record.mimeType, body: null, truncated: false };
+    const result = { ...networkSummary(record, args.reveal), requestHeaders: args.reveal ? { ...record.requestHeaders } : redactHeaders(record.requestHeaders), responseHeaders: args.reveal ? { ...record.responseHeaders } : redactHeaders(record.responseHeaders), mimeType: record.mimeType, body: null, truncated: false };
     if (!/^(?:text\/|application\/(?:json|javascript|x-javascript|xml|x-www-form-urlencoded|graphql)(?:;|$)|[^;]+\+(?:json|xml)(?:;|$))/i.test(record.mimeType)) {
       return { ...result, bodyUnavailable: "non-text" };
     }

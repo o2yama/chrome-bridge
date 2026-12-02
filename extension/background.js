@@ -1,4 +1,4 @@
-importScripts("debugger.js", "tab-commands.js", "status.js", "devtools.js");
+importScripts("debugger.js", "tab-commands.js", "status.js", "devtools.js", "application.js", "panels.js");
 
 const NATIVE_HOST = "com.o2yama.chrome_bridge";
 const CONNECTION_ALARM = "chrome-bridge-connection";
@@ -412,6 +412,22 @@ async function dispatch(request) {
     case "inspect": return inspect(args);
     case "style": return style(args);
     case "perf": return perf(args);
+    case "cookies": return cookies(args);
+    case "storage": return storage(args);
+    case "indexeddb": return indexeddb(args);
+    case "cache": return cache(args);
+    case "serviceWorker": return serviceWorker(args);
+    case "storageUsage": return storageUsage(args);
+    case "storageClear": return storageClear(args);
+    case "sources": return sources(args);
+    case "stylesheets": return stylesheets(args);
+    case "security": return security(args);
+    case "dom": return dom(args);
+    case "listeners": return listeners(args);
+    case "accessibility": return accessibility(args);
+    case "trace": return trace(args);
+    case "exportRead": return exportRead(args);
+    case "exportRelease": return exportRelease(args);
     case "eval": return evaluate(args);
     case "selftestResult": return selftestResult(args);
     case "hello":
