@@ -1,6 +1,6 @@
 ---
 name: chrome-bridge
-description: 拡張機能 chrome-bridge を入れたChrome系ブラウザを、CLI `cb` で読み取り中心に操作する。どのブラウザか（ログイン中のアカウント、プロファイル名、シークレットかどうか）を見分け、タブを指定して本文を読み、スクロールし、必要ならクリックする。「今開いてるタブを読んで」「〇〇のアカウントのChromeで開いてるページを見て」「シークレットのタブを読んで」「cbで」「chrome-bridgeで」と言われたときに使う。URLを開く、本物のマウス・キーボード操作、ホバー、コンソールと通信ログの確認、ページ内でのJS実行もできる。「このURLを開いて読んで」「コンソールのエラー見て」「chrome-bridgeの動作確認して」「cb doctor」でも使う。
+description: 拡張機能 chrome-bridge を入れたChrome系ブラウザを、CLI `cb` で読み取り中心に操作する。どのブラウザか（ログイン中のアカウント、プロファイル名、シークレットかどうか）を見分け、タブを指定して本文を読み、スクロールし、必要ならクリックする。「今開いてるタブを読んで」「〇〇のアカウントのChromeで開いてるページを見て」「シークレットのタブを読んで」「cbで」「chrome-bridgeで」と言われたときに使う。URLを開く、本物のマウス・キーボード操作、ホバー、コンソールと通信ログの確認、ページ内でのJS実行もできる。DevTools相当として、Cookie（HttpOnly含む）・localStorage・sessionStorage・IndexedDB・Cache Storage・Service Workerの閲覧と変更、Sources、Security（証明書）、DOM・イベントリスナー・アクセシビリティ、CSS検査、表示エミュレート、パフォーマンス計測とtrace書き出しも扱う。「このURLを開いて読んで」「コンソールのエラー見て」「Cookie見て」「localStorageの中身」「検証ツールで見て」「DevToolsで確認して」「chrome-bridgeの動作確認して」「cb doctor」でも使う。
 ---
 
 # chrome-bridge
