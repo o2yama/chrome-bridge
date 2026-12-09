@@ -608,12 +608,14 @@ macOSと同じコマンドをWindowsでも動かす。メッセージ形式、�
 - 役割はControlTypeの名前（`Button` `Edit` `TabItem` `MenuItem` `Document` `Window` など）。`subrole` はClassName。木はControlビューを、TreeWalkerで1件ずつ読む（`--max` で止められるようにするため）。
 - 操作できる相手は、ブラウザのpidと、その直下の子プロセスが持つウィンドウ。フォルダ選択ダイアログは、ブラウザの子プロセス（`--type=utility`）のウィンドウとして出るため。それ以外のpidには触れない。
 - `windows` は、デスクトップ直下でブラウザのpidを持つウィンドウに加え、その直下の `Window`（ClassNameが `#32770` のダイアログ）を、親の直後に別の1件として並べる。メインウィンドウの `tree` では、そのダイアログを子の番号に数えず、中にも入らない（数えると、ダイアログの開閉で全refがずれる）。
+- Chromeが自前で描くダイアログ（拡張機能の追加・削除の確認）は、メインウィンドウの孫として出る（ClassNameが `Chrome_WidgetWin_1` でウィンドウハンドルを持ち、子にControlType `Window` を持つPane）。これも `windows` に、親の直後の別の1件（role `Window`、subrole `RootView`）として並べる。こちらは親の `tree` から除かない（既存のrefをずらさないため）。どのウィンドウの下に出るかは一定でないので、手順ではタイトルで探す。
 - `area` は、AutomationIdが `RootWebArea` の `Document` の配下なら `web`。ControlTypeが `Document` というだけでは判定しない（アドレスバーのアイコンもDocumentで返る）。
 - `--area web` か `all` で `web` が0件のときは、400ms待って1回だけ走査し直す（最初の走査がChromeのアクセシビリティを有効にする引き金になる）。
 - `actions` は、使えるPatternの名前（`Invoke` `Toggle` `ExpandCollapse` `SelectionItem` `Value`）。Patternを持たずウィンドウハンドルを持つWin32のボタンは `Click`、入力欄は `SetText` を出す。
 - `press` は、Invoke → Toggle → ExpandCollapse（展開）→ SelectionItem（選択）の順に、あるものを使う。どれもなく `Click` があれば `BM_CLICK` を送る。どれもなければ `BAD_ARGS`。
 - `set-value` は、ValuePatternがあれば `SetValue`、なく `SetText` があれば `WM_SETTEXT`。パスワード欄（`IsPassword`）の `value` は出さない。
-- マウスカーソルは動かさず、キー入力も送らない。ただし、Toggle・展開・タブの選択・ダイアログを開くInvokeでは、Chromeが前面に出る。`press` は実行前の前面ウィンドウを覚え、実行後に変わっていたら元へ戻すことを試みる。結果に `foregroundChanged`（戻せなかったらtrue）を足す。macOSでは常にfalse。`press` で開いたダイアログが前面に出るのは止めない。
+- マウスカーソルは動かさず、キー入力も送らない。ただし、Toggle・展開・タブの選択・ダイアログを開くInvokeでは、Chromeが前面に出る。`press` は実行前の前面ウィンドウを覚え、実行後に変わっていたら元へ戻すことを試みる。結果に `foregroundChanged`（戻せなかったらtrue）を足す。macOSでは常にfalse。`press` で開いたダイアログが前面に出るのは止めない。`set-value`（ValuePatternは入力欄にフォーカスを移してChromeを前面に出す）と `select` でも、同じく元の前面へ戻す。`set-value` の結果には `foregroundChanged` を足さない。
+- `tree` は読み取りなので、`web` が0件でもウィンドウを前面に出さない。再走査しても0件のままなら、呼び出し側がそのウィンドウのTabItemを `select` する（実機で、これで中身が出た）。
 - selftest: macOSと同じ ui 系の項目を使う。`ui-no-focus-steal` は、Windowsでは `press` の結果の `foregroundChanged` がfalseであることを確かめる。
 
 ### 実機で確認した事実
@@ -650,6 +652,25 @@ macOSと同じコマンドをWindowsでも動かす。メッセージ形式、�
 - 他のウィンドウに完全に隠れた状態で `cb nav --reload` した詳細ページは、45秒待っても `web` が0件で、画像でも白紙だった。一覧ページから「詳細」を押して同じページへ移ったときは読めた。原因は未特定。
 - 未確認: 「拡張機能を追加」などChromeが出すネイティブの確認ダイアログの見え方、ウェブストアのページ、シークレットウィンドウ、複数モニター、本人のアプリが全画面のとき、前面を戻すまでの間（約1秒）に本人が打ったキーがどこへ届くか。
 
+2026-12-10、同じ環境（Chrome 158.0.8127.108）で、照合値、拡張のインストールと削除の通し確認として確認。その機械は人が使っている最中で、前面は本人のアプリだった。`cb` はタスクスケジューラ経由でログオン中のデスクトップ上で動かした。押した・値を入れたのは、試験用プロファイルのウィンドウと、そこから出たダイアログだけ。キー入力とマウス操作は送っていない。
+
+- `node --test` は132件中129件成功、3件skip（macOS専用）。SSH（セッション0）から実行した。`cb reload` 後の `cb selftest` は50項目すべて成功（最終版で3回続けて成功、1回あたり約14秒）。
+- `tree` が返した `ref` は、そのまま `press` / `set-value` / `select` に渡して通った（ページのボタン、タブ、フォルダ選択ダイアログの入力欄とボタン、Chromeが出す確認ダイアログのボタン）。
+- 拡張の一覧ページ（拡張3件）では、祖先を入れた照合値でも、`removeButton` は3件とも同じ、`detailsButton` も3件とも同じ、`enableToggle`（3件ともオン）も同じだった。カードにあたる要素は木に出ず、全カードの部品が `viewManager` の直下に同じ深さで並んだ。押してはいない。
+- フォルダ選択ダイアログ（45要素）の入力欄に `set-value` すると、入力欄の `ref` は `2:Pane:ae09` から `2:Pane:da60` に変わり（名前が入力した文字列になる）、古い `ref` は `STALE_REF` になった。同じ深さの他の要素（説明文 `1090`、「フォルダーの選択」`1`、「キャンセル」`2`）の `ref` は変わらなかった。入力欄は子を持たず、ダイアログのタイトルも変わらないので、祖先の名前が変わった要素はなかった。同じ値をもう一度入れたときは、45要素すべての `ref` が同じだった。「キャンセル」の `press` でダイアログは閉じた。
+- タブが2つあるウィンドウで、裏のタブ（役割 `TabItem`、`actions` は `SelectionItem`）を `select` すると、そのタブがアクティブになった（`cb tabs` で確認）。`foregroundChanged` はfalseで、前面は実行前のウィンドウ（本人のアプリ）のままだった。`press` でも同じ結果だった。タブを切り替えるとウィンドウのタイトルが変わり、2つの `TabItem` の照合値はどちらも変わった。
+- ページの入力欄への `set-value`（ValuePatternの `SetValue`）は、入力欄にフォーカスを移し、試験用Chromeを前面に出した。前面を戻す処理がなかったときは、そのまま前面に残り、本人が打ったキー（9文字）がその入力欄に入った（selftestのページ。ページは閉じた）。`set-value` のあとにも `press` と同じ前面を戻す処理を入れ、入れたあとの `set-value` では、前面は実行前のウィンドウのままだった。
+- デスクトップ直下を1件ずつたどる走査では、直前の `windows` に出ていたウィンドウが、次の呼び出しで出ないことがあった（一覧が0件で `BAD_ARGS` が1回、ダイアログの1件が欠けたのが1回）。どちらも、本人が他のアプリを操作している最中だった。デスクトップ直下の取得を `FindAll` の1回にまとめたあとは、以後の操作（`cb ui` 約100回）で起きなかった。走査の途中で他のウィンドウが消えると `TreeWalker` が例外を返し、そこで打ち切っていたためと見ているが、再現させての確認はしていない。
+- Chromeが出す確認ダイアログ（拡張の削除、拡張の追加）は、デスクトップ直下の `Window` でも `#32770` でもなかった。Chromeのウィンドウの `BrowserRootView` の直下に、`Pane`（ClassName `Chrome_WidgetWin_1`、名前はダイアログの見出し）、その子に `Window`（ClassName `RootView`、名前は同じ）の形で出た。直す前の `windows` には出ず、親のウィンドウの `tree --area native` の中にだけ出ていた。`windows` が、この `Window` を親の直後に別の1件（`role` は `Window`、`subrole` は `RootView`）として並べるようにした。親のウィンドウの `tree` にも残したままで、既存の `ref` はずれない。
+- `--window` で開いたページの `web` が0件のままのことがあった（ウェブストアの詳細ページで、開いてから約25秒の間に7回読んで0件。selftestのページで10秒間0件が1回）。ウィンドウのタイトルとアドレスバーのURLは出ていた。そのウィンドウのタブ（`TabItem`）を `select` すると、直後の `tree --area web` に中身が出た（188要素）。`foregroundChanged` はfalseだった。同じ日に、拡張の詳細ページ、`uninstall.html`、selftestのページ（7回中6回）は、何もしなくても出た。0件だったときにそのウィンドウが他のウィンドウに隠れていたかは確かめていない。selftestの `ui-tree` は、Windowsで2.5秒たっても出ないときに、この `select` を1回行う。
+- selftestの `ui-set-value` が、値を入れた直後に「OS側の木に入力欄が見つからない」で失敗したことが1回あった。`set-value` のあとにウィンドウの並び順が変わり、覚えていた `--window` の番号が別のウィンドウを指したためと見ているが、確かめてはいない。木を読む前にタイトルで選び直すようにし、そのあとの3回は成功した。
+- フォルダからのインストール: 専用ウィンドウで一覧ページを開く（`extensions open --details --window` → `closeButton` を `press`）→ `tree --area web --id loadUnpacked` → `press`（`foregroundChanged` はtrue。フォルダ選択ダイアログが前面に出た）→ `windows` で `subrole` が `#32770` の1件 → `tree --id 1152` のうち `actions` が `SetText` のものに `set-value` → `tree --id 1`（「フォルダーの選択」）を `press` → 0.5秒後には `cb extensions list` に出ていた（`installType` は development）。
+- ウェブストアの詳細ページ（`cb open https://chromewebstore.google.com/detail/<ID> --window`）は `--area web` で188要素。拡張名（`Text`）、提供元（`Hyperlink`）、評価の件数、ユーザー数（「400万」と「ユーザー」の `Text`）が読めた。「Chrome に追加」は `Button`（idは空文字、`actions` は `Invoke`）で、ページに1つだけだった。ページの上部に「ログイン」のリンクがあったが、ログインは求められなかった（試験用プロファイルは未ログイン）。
+- 「Chrome に追加」の `press` で、0.5秒後には確認ダイアログが `windows` に出ていた（専用ウィンドウの直後、タイトル「「<拡張名>」を追加しますか？」）。このとき前面が試験用Chromeに変わった（`foregroundChanged` はtrue）。20要素。見出し（`Text`）、「次の権限にアクセス可能:」と権限の文（`Text`）、「拡張機能を追加」と「キャンセル」（どちらも `Button`、ClassName `MdTextButton`、idは空文字、`actions` は `Invoke`）。チェックボックスはなかった。
+- 「拡張機能を追加」の `press` で、0.5秒後には `cb extensions list` に出ていた（`installType` は normal）。`foregroundChanged` はfalseだった。その拡張は、インストール直後にウェルカムページのタブを、ストアのページを開いていた専用ウィンドウに、アクティブな状態で開いた。`cb close` は `NOT_OWNED`。そのタブの「閉じる」（`TabItem` の子の `Button`、ClassName `TabCloseButton`、`actions` は `Invoke`）の `press` で閉じた。
+- タスクスケジューラから `powershell.exe -WindowStyle Hidden` で起動すると、その隠れたコンソールが前面のウィンドウになった（本人のアプリから前面が外れた）。`wscript.exe` から、ウィンドウを最初から隠して起動すると、前面は変わらなかった。
+- 未確認: `set-value` で前面に出てから戻るまでの間に打たれたキーの行き先、フォルダ選択ダイアログの入力欄以外の部品の操作、メニューの中身が今回の `windows` の変更で別の1件として並ぶか（`Window` を子に持つものだけを並べる。メニューでは試していない）、権限の多い拡張で追加の確認ダイアログが折りたたみを持つ場合、Googleアカウントにログインしたプロファイルでのストアの表示、シークレットウィンドウ、複数のChromeが同時に接続している状態。
+
 ## 拡張機能の削除（2026-12-10）
 
 `chrome://extensions` の「削除」をアクセシビリティのactionで押したとき、macOSでは確認ダイアログが出たが、Windowsでは出なかった。また一覧ページでは、削除ボタンのidと名前が全拡張で同じになり、押す相手を取り違えるおそれがある。そこで、OSによらず同じ手順になるよう、拡張の中から `management.uninstall` を呼び、必要なユーザー操作はCDPの実入力で作る。Chromeの確認ダイアログは必ず出るので、最後の承認だけをOS側の操作で押す。
@@ -680,3 +701,14 @@ cb extensions uninstall -b <sel> --id ID --user-instructed
 - 同じ日に、`chrome://extensions` の一覧の `removeButton` を `cb ui press` で押す経路も試し、macOSでは確認ダイアログが出た（詳細は「OS側の操作」の節）。この節の冒頭の「押しても動かない」は、Windowsでの事実。
 - ダイアログが出ている間、最前面のアプリはChromeだった。`removeButton` の確認で先にChromeが前面に出ていたので、`cb extensions uninstall` が前面を変えるかどうかは切り分けられていない。
 - 未確認: Windows、フォルダから読み込んだ拡張（`installType` が development）の削除、クリックが届かない場合の `DEBUGGER_FAILED`（node:test の模擬APIで確認）、60秒放置したときに専用ウィンドウが閉じること、`mayDisable:false` の拡張、チェックボックスを入れた削除、シークレットウィンドウ、Chrome以外のブラウザ。
+
+2026-12-10、Windows 11 Pro、Google Chrome 158.0.8127.108、試験用プロファイル（`--user-data-dir` を分けた別インスタンス）で確認。対象は、フォルダから読み込んだ拡張1つ（`installType` は development。2回）と、この確認のためにウェブストアから入れた拡張1つ（normal。1回）。その機械は人が使っている最中で、前面は本人のアプリだった。
+
+- `cb extensions uninstall --id <ID> --user-instructed` は約0.5秒で `{id,name,tabId,windowId,pending:true}` を返し、確認ダイアログが出た。前面のウィンドウは変わらなかった（5回とも）。
+- 確認ダイアログは別のウィンドウではなく、Chromeのウィンドウの木の中に出た（形は「WindowsのOSドライバ」の節）。`cb ui windows` には、`role` が `Window`・`subrole` が `RootView`・タイトル「「<拡張名>」を削除しますか？」の1件として並ぶ。ぶら下がる先は、専用ウィンドウ（タイトル「Chrome Bridge - 拡張機能の削除」）のことが2回、同じプロファイルの別のウィンドウのことが2回あった。
+- ダイアログの `tree` は、フォルダから読み込んだ拡張で11要素。見出し（`Text`）、「「Chrome Bridge」によってこの拡張機能が削除されます。」（`Text`）、「削除」（ref `0.0.1.1.1:Button:…`。フォーカスを持つ）と「キャンセル」（ref `0.0.1.1.2:Button:…`）。ボタンは `Button`、ClassName `MdTextButton`、`actions` は `Invoke`、AutomationIdは空文字（文言でしか探せない）。チェックボックスはなかった。ウェブストアから入れた拡張では13要素で、チェックボックス「「<拡張名>」の不正行為を報告する」（`CheckBox`、`value` は `Off`、`actions` は `Toggle` `Value`）があった。触っていない。
+- 専用ウィンドウの木には、デバッガ接続の情報バー（「「Chrome Bridge」がこのブラウザのデバッグを開始しました」）が出て、そこにも「キャンセル」という名前の `Button` がある。ダイアログの1件を `--window` に指定すれば、情報バーは木に入らない。
+- 「キャンセル」の `press` で、0.5秒後にはダイアログと専用ウィンドウが閉じていて、拡張は残った。`foregroundChanged` はfalse。
+- 「削除」の `press` で、0.5秒後にはダイアログと専用ウィンドウが閉じていて、`cb extensions list` から消えた（3回とも）。`foregroundChanged` はfalseで、前面は本人のアプリのままだった。削除後に新しいタブは開かなかった。
+- 確認ダイアログを出したまま押さずにおき、数分後に見ると、専用ウィンドウは消えていて、同じタイトルのダイアログが同じプロファイルの別のウィンドウの下に残っていた（1回）。続けて `cb extensions uninstall` を実行すると、ダイアログは新しい専用ウィンドウの下の1件だけになった。残っていたダイアログのボタンは押していない。
+- 未確認: `mayDisable:false` の拡張、チェックボックスを入れた削除、60秒ちょうどで専用ウィンドウが閉じること、残ったダイアログの「削除」が効くか、シークレットウィンドウ。

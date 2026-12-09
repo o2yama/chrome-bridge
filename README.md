@@ -82,7 +82,7 @@ Security等で得られない情報は `null` です。
 | `ui windows` / `ui tree` | ブラウザのウィンドウと、その中の要素（役割・名前・値）をOSのアクセシビリティAPIで読む |
 | `ui press` / `ui select` / `ui set-value` | OSのアクセシビリティAPIでボタンを押す、一覧の行を選ぶ、値を入れる |
 
-`ui` は、`chrome://`、Chromeウェブストア、他の拡張機能のページ、ネイティブダイアログなど、ほかのコマンドで読めない画面のためのものです。`cb open <url> --window` か `cb extensions open ... --window` で専用ウィンドウに開いてから使います。要素は `cb ui tree --id <HTMLのid>` で探せます。macOSでは、`cb` を実行する端末アプリにアクセシビリティの許可が要ります。Windowsでは許可は要りませんが、ログオン中のデスクトップで実行する必要があり（SSH越しでは動きません）、`ui press` がブラウザを一度前面に出すことがあります。`cb extensions uninstall --id ID --user-instructed` は、拡張機能の削除の確認ダイアログを出すところまでを行います。承認は、`cb ui windows` と `cb ui tree` でダイアログの中身を確かめてから `cb ui press` で押します。拡張機能の有効化・無効化・削除には `--user-instructed`、`ui press` と `ui select` には `--user-approved`、`ui set-value` には `--user-instructed` が必要です。
+`ui` は、`chrome://`、Chromeウェブストア、他の拡張機能のページ、ネイティブダイアログなど、ほかのコマンドで読めない画面のためのものです。`cb open <url> --window` か `cb extensions open ... --window` で専用ウィンドウに開いてから使います。要素は `cb ui tree --id <HTMLのid>` で探せます。macOSでは、`cb` を実行する端末アプリにアクセシビリティの許可が要ります。Windowsでは許可は要りませんが、ログオン中のデスクトップで実行する必要があり（SSH越しでは動きません）、`ui press` / `ui select` / `ui set-value` がブラウザを一度前面に出すことがあります。`cb extensions uninstall --id ID --user-instructed` は、拡張機能の削除の確認ダイアログを出すところまでを行います。承認は、`cb ui windows` と `cb ui tree` でダイアログの中身を確かめてから `cb ui press` で押します。拡張機能の有効化・無効化・削除には `--user-instructed`、`ui press` と `ui select` には `--user-approved`、`ui set-value` には `--user-instructed` が必要です。
 
 保存データの変更・削除・登録解除・update・クリアには `--user-instructed` が必要です。Cookie値は既定で伏せ、Storage / IndexedDB / Cacheは秘密キー名やJWTの値を伏せます。`--reveal` で解除できます（network一覧・detailにも対応）。詳しい許可範囲と使用例は [スキル](skills/chrome-bridge/SKILL.md) を参照してください。
 

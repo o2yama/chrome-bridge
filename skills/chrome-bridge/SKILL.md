@@ -200,7 +200,7 @@ cb close -t <tabId>                             # 専用ウィンドウごと閉
 - `--window N` は `cb ui windows` の `index`。呼び出しのたびに変わりうるので、`tree` の前に `windows` を取り直し、タイトルで選ぶ。
 - `--area` は `web`（ページの中身）/ `native`（ツールバーやダイアログ）/ `all`（既定）。`--role` と `--id` は完全一致、`--name` は部分一致。`--max` は既定300、上限2000。
 - 要素は `--id` で探す（ページの要素ならHTMLのid）。名前はブラウザの表示言語で変わり、役割の名前はOSで違う（macOSは `AXButton`、Windowsは `Button`）。
-- `ref` は `tree` が返した文字列をそのまま渡す。末尾の4桁は名前とidの照合値で、要素が入れ替わっていれば `STALE_REF` になる。
+- `ref` は `tree` が返した文字列をそのまま渡す。末尾の4桁は、その要素の名前とidに、名前かidを持つ直近の祖先3つ分（ウィンドウのタイトルを含む）の名前とidを加えて作る照合値で、要素が入れ替わっていれば `STALE_REF` になる。タブを切り替えてウィンドウのタイトルが変わったときや、入力欄に値を入れて名前が変わったときは、同じ要素でも照合値が変わるので、`tree` を取り直す。
 - `press` と `set-value` は、ユーザー本人が明示的に頼んだ操作だけに `--user-approved` / `--user-instructed` を付けて実行する。フラグなしは `NEEDS_CONFIRMATION` / `INPUT_BLOCKED`。どのボタンでも押せてしまうので、押す前に `tree` で役割と名前を確かめる。
 - `ref` が古いと `STALE_REF`。`tree` を取り直す。押せない要素と値を入れられない要素は `BAD_ARGS`。
 - ページの中のボタンは、`tree` の `actions` に `AXPress` が出ていなくても `press` で押せる（押す間だけChromeのアクセシビリティを一時的に強め、数秒かかる）。
@@ -210,27 +210,30 @@ cb close -t <tabId>                             # 専用ウィンドウごと閉
 Windowsで違う点。
 
 - ログオン中のデスクトップで `cb` を実行する。SSHなどから呼ぶと `OS_PERMISSION` になる。許可の設定は要らない。
-- `press` はブラウザを一度前面に出すことがある。押したあと元のウィンドウへ戻し、戻せなかったら結果の `foregroundChanged` がtrueになる。メニューを開く `press`（`actions` が `ExpandCollapse` だけの要素）と、ダイアログを開いた `press` は前面のままにする。本人が作業中なら、先にそう伝える。
+- `press` / `select` / `set-value` はブラウザを一度前面に出すことがある。そのあと元のウィンドウへ戻し、`press` と `select` は戻せなかったら結果の `foregroundChanged` がtrueになる。前面に出ている間（1秒前後）に本人が打ったキーは、ブラウザ側に入る。メニューを開く `press`（`actions` が `ExpandCollapse` だけの要素）と、ダイアログを開いた `press` は前面のままにする。本人が作業中なら、先にそう伝える。
 - 最小化したウィンドウはページが更新されない。押す前に最小化を解く。
-- フォルダ選択などのダイアログは `cb ui windows` に別の1件（`subrole` が `#32770`）として出る。入力欄は `set-value`、ボタンは `press` で操作する。
-- `chrome://extensions` の「削除」は、`press` しても確認ダイアログが出ない（2026-12-10、Chrome 158）。削除は `cb extensions uninstall` を使う（Windowsでは未確認）。
+- `--window` で開いたページの `tree --area web` が0件のままのことがある。そのウィンドウの `tree --area native --role TabItem` で出るタブを `select` すると、ページの中身が出る。
+- ダイアログは `cb ui windows` に別の1件として出る。フォルダ選択は `subrole` が `#32770`、Chromeが出す確認（拡張の削除・追加）は `role` が `Window`・`subrole` が `RootView` で、タイトルがダイアログの見出しになる。Chromeの確認は、専用ウィンドウの直後に並ぶとは限らない（同じプロファイルの別のウィンドウの直後に並ぶことがある）ので、タイトルで探す。
+- フォルダ選択の入力欄（`--id 1152` のうち `actions` が `SetText` のもの）は `set-value`、「フォルダーの選択」（`--id 1`）と「キャンセル」（`--id 2`）は `press` で操作する。
+- `chrome://extensions` の「削除」（一覧の `removeButton`、詳細ページの「拡張機能を削除」）は、`press` しても確認ダイアログが出ない（2026-12-10、Chrome 158）。削除は `cb extensions uninstall` を使う。
 
-## 拡張機能のインストールと削除（macOSで確認済み。2026-12-10、Chrome 158）
+## 拡張機能のインストールと削除（macOSとWindowsで確認済み。2026-12-10、Chrome 158）
 
-どちらも、ユーザーが対象の拡張を名指しで頼んだときだけ行う。ダイアログのボタンにはidがないので、役割 `AXButton` と文言で探し、`tree` で見出しの拡張名を確かめてから押す。押したら `cb extensions list` で結果を確かめる。
+どちらも、ユーザーが対象の拡張を名指しで頼んだときだけ行う。ダイアログのボタンにはidがないので、役割（macOSは `AXButton`、Windowsは `Button`）と文言で探し、`tree` で見出しの拡張名を確かめてから押す。押したら `cb extensions list` で結果を確かめる。
 
 削除。
 
 ```bash
 cb extensions uninstall --id ID --user-instructed    # {id,name,tabId,windowId,pending:true}。専用ウィンドウと確認ダイアログが出る
-cb ui windows                                        # タイトル「「<拡張名>」を削除しますか？」のウィンドウ（先頭に並ぶ）を探す
+cb ui windows                                        # タイトル「「<拡張名>」を削除しますか？」の1件を探す（macOSは先頭に並ぶ。Windowsは並ぶ位置が決まっていない）
 cb ui tree --window N                                # 見出しの拡張名、「削除」「キャンセル」のrefを読む
 cb ui press --window N --ref <「削除」のref> --user-approved
 cb extensions list                                   # 消えたことを確かめる
 ```
 
 - 承認でもキャンセルでも、専用ウィンドウは自分で閉じる。60秒放置しても閉じる。
-- ダイアログのチェックボックス（不正行為を報告）は触らない。
+- ダイアログのチェックボックス（不正行為を報告。ストアから入れた拡張のときに出る）は触らない。
+- Windowsでは、`--window` にダイアログの1件を指定して読む。親のウィンドウの `tree` にも同じダイアログが出るが、専用ウィンドウにはデバッガ接続の情報バーがあり、そこにも「キャンセル」という名前のボタンがある。
 - ダイアログが出ている間、Chromeが前面に出ることがある。本人が作業中なら、先にそう伝える。
 - chrome-bridge自身は `BAD_ARGS`、ポリシーで入った拡張は `EXTENSION_LOCKED`、確認を開けなかったら `DEBUGGER_FAILED`。
 
@@ -241,7 +244,7 @@ cb open "https://chromewebstore.google.com/search/<名前>" --window   # ui tree
 cb open "https://chromewebstore.google.com/detail/<ID>" --window    # 結果ページの木にリンク先のURLは出ない。IDが分からなければユーザーに聞く
 cb ui tree --window N --area web                     # 名前、提供元、ユーザー数を読み、頼まれた拡張であることを確かめる
 cb ui press --window N --ref <「Chrome に追加」のref> --user-approved
-cb ui windows                                        # 専用ウィンドウの直後に AXSheet「「<拡張名>」を追加しますか？」が出る
+cb ui windows                                        # 専用ウィンドウの直後に「「<拡張名>」を追加しますか？」が出る（macOSは AXSheet、Windowsは Window / RootView）
 cb ui tree --window N                                # 拡張名と要求される権限を読み、ユーザーに伝える
 cb ui press --window N --ref <「拡張機能を追加」のref> --user-approved
 cb extensions list                                   # 入ったことを確かめる
@@ -249,7 +252,8 @@ cb close -t <tabId>                                  # 専用ウィンドウを�
 ```
 
 - 名前の似た別物が検索結果に並ぶ。提供元とユーザー数で見分け、見分けがつかなければ入れない。
-- 入れた拡張が、本人のウィンドウにウェルカムページのタブを開き、アクティブにすることがある。`cb` が開いたタブではないので `cb close` は `NOT_OWNED` になる。閉じずに、開いたことをユーザーに伝える。
+- 入れた拡張が、ウェルカムページのタブを開き、アクティブにすることがある（macOSでは本人のウィンドウ、Windowsではストアのページを開いていた専用ウィンドウに開いた）。`cb` が開いたタブではないので `cb close` は `NOT_OWNED` になる。閉じずに、開いたことをユーザーに伝える。
+- Windowsでは、「Chrome に追加」を押すと確認ダイアログが前面に出る。ストアのページの中身が出ないときは「Windowsで違う点」のとおりタブを `select` する。
 
 フォルダからのインストール（「パッケージ化されていない拡張機能を読み込む」。デベロッパー モードがオンのときだけ）。macOSでは、フォルダ選択のパネルにパスの入力欄がないので、サイドバーで起点を選び、カラムを1階層ずつ `select` で下りる。
 
@@ -270,7 +274,18 @@ cb extensions list                                   # 入ったことを確か�
 - パネルにはユーザーのファイル名が並ぶ。目的のフォルダ以外の名前は読み上げず、記録にも残さない。ファイル名の欄（`AXTextField`）には `set-value` しない（改名になる）。
 - 名前が `.` で始まるフォルダはパネルに出ないので、この手順では選べない。やめるときは「キャンセル」（id `CancelButton`）を押す。
 - パネルが出ると、Chromeが前面に出ることがある。本人が作業中なら、先にそう伝える。
-- Windowsでは「Windowsで違う点」の手順（入力欄に `set-value`）で読み込む。
+- Windowsでは、フォルダ選択ダイアログにパスの入力欄があるので、次の並びで読み込む（押すとダイアログが前面に出る）。
+
+```bash
+cb extensions open --id <chrome-bridgeのID> --details --window      # 詳細ページの closeButton（戻る）を press すると一覧ページになる
+cb ui press --window N --ref <loadUnpacked のref> --user-approved    # tree --area web --id loadUnpacked で探す
+cb ui windows                                        # subrole が #32770 の1件がフォルダ選択ダイアログ
+cb ui tree --window D --id 1152                      # actions が SetText の入力欄
+cb ui set-value --window D --ref <入力欄のref> --text "C:\path\to\extension" --user-instructed
+cb ui tree --window D --id 1152                      # value が入れたパスになっていることを確かめる（入力欄のrefは変わる）
+cb ui press --window D --ref <--id 1 のref> --user-approved          # 「フォルダーの選択」
+cb extensions list                                   # 入ったことを確かめ、cb close -t <tabId> で専用ウィンドウを閉じる
+```
 
 `chrome://extensions` の一覧ページでは、`removeButton` と `enableToggle` が全拡張で同じidと名前になり、refの照合値も同じになる。別の拡張のボタンを押さないよう、一覧ページのこれらは押さず、削除は `cb extensions uninstall`、切り替えは `cb extensions enable / disable` を使う。
 

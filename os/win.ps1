@@ -213,17 +213,28 @@ function Get-AllowedPids([int]$browserPid) {
   , $allowed
 }
 
+# One snapshot of the desktop. Walking sibling by sibling stops without an error when any window of any
+# application closes mid-walk, and the list comes back short.
+function Get-TopWindows {
+  $condition = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Window)
+  for ($attempt = 0; ; $attempt++) {
+    $scope = $PidOnly.Activate()
+    try { return , $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition) }
+    catch [System.Windows.Automation.ElementNotAvailableException] { if ($attempt -ge 2) { throw } }
+    finally { $scope.Dispose() }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
 function Get-Entries([int]$browserPid) {
-  $top = First-Child $AE::RootElement $PidOnly
-  if ($null -eq $top) { Fail 'OS_PERMISSION' 'NoDesktop' @{ hint = (Get-Text 'NoDesktopHint') } }
+  if ($null -eq (First-Child $AE::RootElement $PidOnly)) { Fail 'OS_PERMISSION' 'NoDesktop' @{ hint = (Get-Text 'NoDesktopHint') } }
   $script:Allowed = Get-AllowedPids $browserPid
   $foreground = $User32::GetForegroundWindow()
   $entries = New-Object System.Collections.Generic.List[object]
   # Every window the browser shows, including menus and popups that hang under a main window.
   $script:Handles = New-Object System.Collections.Generic.HashSet[int]
   $add = {
-    param($element, [bool]$dialog)
-    $handle = [IntPtr]$element.Cached.NativeWindowHandle
+    param($element, [bool]$dialog, [IntPtr]$handle)
     $entries.Add(@{
         element = $element
         dialog = $dialog
@@ -238,20 +249,34 @@ function Get-Entries([int]$browserPid) {
         }
       })
   }
-  while ($null -ne $top) {
-    # Windows only: helper panes of the input method come and go, and would shuffle the indexes.
-    if ($top.Cached.ControlType -eq $CT::Window -and $script:Allowed.Contains([int]$top.Cached.ProcessId)) {
-      $window = $top.GetUpdatedCache($Cache)
-      & $add $window $false
-      [void]$script:Handles.Add($window.Cached.NativeWindowHandle)
-      $child = First-Child $window $Cache
-      while ($null -ne $child) {
-        [void]$script:Handles.Add($child.Cached.NativeWindowHandle)
-        if ((Test-Dialog $child) -and $script:Allowed.Contains([int]$child.Cached.ProcessId)) { & $add $child $true }
-        $child = Next-Sibling $child $Cache
+  # Windows only: helper panes of the input method come and go, and would shuffle the indexes.
+  foreach ($top in (Get-TopWindows)) {
+    if (-not $script:Allowed.Contains([int]$top.Cached.ProcessId)) { continue }
+    $window = $top.GetUpdatedCache($Cache)
+    & $add $window $false ([IntPtr]$window.Cached.NativeWindowHandle)
+    [void]$script:Handles.Add($window.Cached.NativeWindowHandle)
+    $bubbles = New-Object System.Collections.Generic.List[object]
+    $child = First-Child $window $Cache
+    while ($null -ne $child) {
+      [void]$script:Handles.Add($child.Cached.NativeWindowHandle)
+      if (Test-Dialog $child) {
+        if ($script:Allowed.Contains([int]$child.Cached.ProcessId)) { & $add $child $true ([IntPtr]$child.Cached.NativeWindowHandle) }
+      } else {
+        # Dialogs the browser draws itself (confirm removal, add extension) are widgets under the root view.
+        $widget = First-Child $child $Cache
+        while ($null -ne $widget) {
+          if ($widget.Cached.ClassName -eq 'Chrome_WidgetWin_1' -and $widget.Cached.NativeWindowHandle -ne 0 -and $script:Allowed.Contains([int]$widget.Cached.ProcessId)) {
+            [void]$script:Handles.Add($widget.Cached.NativeWindowHandle)
+            $inner = First-Child $widget $Cache
+            while ($null -ne $inner -and $inner.Cached.ControlType -ne $CT::Window) { $inner = Next-Sibling $inner $Cache }
+            if ($null -ne $inner) { $bubbles.Add(@($inner, [IntPtr]$widget.Cached.NativeWindowHandle)) }
+          }
+          $widget = Next-Sibling $widget $Cache
+        }
       }
+      $child = Next-Sibling $child $Cache
     }
-    $top = Next-Sibling $top $PidOnly
+    foreach ($bubble in $bubbles) { & $add $bubble[0] $true $bubble[1] }
   }
   , $entries
 }
@@ -466,13 +491,20 @@ function Set-ElementValue($request) {
   $target = Resolve-Ref $request
   $element = $target.element
   $actions = $target.actions
-  Invoke-Guarded 'ValueFailed' $request {
-    if ($actions.Contains('Value') -and -not $element.GetCachedPropertyValue($VP::IsReadOnlyProperty)) {
-      $element.GetCurrentPattern($VP::Pattern).SetValue($request.text)
-    } elseif ($actions.Contains('SetText')) {
-      $ignored = [IntPtr]::Zero
-      [void]$User32::SetText([IntPtr]$element.Cached.NativeWindowHandle, $WM_SETTEXT, [IntPtr]::Zero, $request.text, 2, 2000, [ref]$ignored)
-    } else { Fail 'BAD_ARGS' 'NoValue' @{ ref = $request.ref; role = $target.summary.role } }
+  $knownHandles = $script:Handles
+  $before = $User32::GetForegroundWindow()
+  try {
+    Invoke-Guarded 'ValueFailed' $request {
+      if ($actions.Contains('Value') -and -not $element.GetCachedPropertyValue($VP::IsReadOnlyProperty)) {
+        $element.GetCurrentPattern($VP::Pattern).SetValue($request.text)
+      } elseif ($actions.Contains('SetText')) {
+        $ignored = [IntPtr]::Zero
+        [void]$User32::SetText([IntPtr]$element.Cached.NativeWindowHandle, $WM_SETTEXT, [IntPtr]::Zero, $request.text, 2, 2000, [ref]$ignored)
+      } else { Fail 'BAD_ARGS' 'NoValue' @{ ref = $request.ref; role = $target.summary.role } }
+    }
+  } finally {
+    # SetValue focuses the field and brings the browser to the front, where it would swallow what the person types.
+    [void](Restore-Foreground $before $knownHandles $request.pid $false)
   }
   [ordered]@{ set = $target.summary }
 }

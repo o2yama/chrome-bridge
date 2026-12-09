@@ -30,6 +30,7 @@ function assert(value, message) {
   if (!value) throw new Error(message);
 }
 
+const isWindows = (process.env.CHROME_BRIDGE_OS || process.platform) === 'win32';
 const uiItems = ['ui-windows', 'ui-tree', 'ui-guard', 'ui-press', 'ui-set-value', 'ui-no-focus-steal'];
 
 async function runUiSelftest({ call, ui, check, url, output }) {
@@ -57,8 +58,17 @@ async function runUiSelftest({ call, ui, check, url, output }) {
   let window;
   let before;
   let pressed;
+  // 番号は並び順で、押す・値を入れるたびに変わりうるので、木を読む前にタイトルで選び直す。
+  const locate = async () => {
+    window = (await driver({ op: 'windows' })).windows.find((item) => item.title.includes(`chrome-bridge ui ${token}`))?.index;
+  };
   // 役割の名前はOSで違うので、どのOSでも同じになるHTMLのidで探す。
-  const tree = (id) => driver({ op: 'tree', window, area: 'web', role: '', name: '', id, max: 300 });
+  const read = (id) => driver({ op: 'tree', window, area: 'web', role: '', name: '', id, max: 300 });
+  const tree = async (id) => {
+    await locate();
+    assert(window !== undefined, '専用ウィンドウがOS側の一覧に出ません');
+    return read(id);
+  };
   const find = async (id, name) => {
     const found = (await tree(id)).elements.find((item) => item.id === id && item.name === name);
     assert(found, `OS側の木に「${name}」が見つかりません`);
@@ -75,15 +85,24 @@ async function runUiSelftest({ call, ui, check, url, output }) {
       opened = await call('open', { url: `${url}?ui=${token}`, window: true });
       assert(Number.isInteger(opened.windowId), 'windowIdが返りません');
       // 開いた直後はページの中身がまだ木に出ていないことがあるので、出るまで待つ。
-      const deadline = Date.now() + 10000;
+      const started = Date.now();
+      const deadline = started + 10000;
+      let surfaced = false;
       for (;;) {
-        const windows = (await driver({ op: 'windows' })).windows;
-        window = windows.find((item) => item.title.includes(`chrome-bridge ui ${token}`))?.index;
+        await locate();
         if (window !== undefined) {
-          const found = (await tree('ui-press')).elements.find((item) => item.name === 'OS操作ボタン' && item.area === 'web');
+          const found = (await read('ui-press')).elements.find((item) => item.name === 'OS操作ボタン' && item.area === 'web');
           if (found) {
             assert(/^\d+(\.\d+)*:[^\s:]+:[0-9a-f]{4}$/.test(found.ref), `refの形が違います: ${found.ref}`);
             return;
+          }
+          // Windowsでは、他のウィンドウに完全に隠れたまま読み込んだページは、中身が木に出ない。
+          // タブを選択して一度前面に出すと出る（ドライバが前面を元へ戻す）。
+          if (isWindows && !surfaced && Date.now() - started > 2500) {
+            surfaced = true;
+            const tab = (await driver({ op: 'tree', window, area: 'native', role: 'TabItem', name: '', id: '', max: 300 })).elements[0];
+            if (tab) await driver({ op: 'select', window, ref: tab.ref, userApproved: true });
+            continue;
           }
         }
         assert(Date.now() < deadline, window === undefined ? '専用ウィンドウがOS側の一覧に出ません' : 'ページのボタンがOS側の木に出ません');
@@ -111,14 +130,21 @@ async function runUiSelftest({ call, ui, check, url, output }) {
     await check('ui-set-value', async () => {
       const input = await find('ui-input', 'OS操作入力');
       await driver({ op: 'setValue', window, ref: input.ref, text: 'bridge-ui', userInstructed: true });
-      assert((await find('ui-input', 'OS操作入力')).value === 'bridge-ui', 'OS側から見た入力欄の値が変わっていません');
       assert((await uiState()).uiValue === 'bridge-ui', '入力欄に値が入っていません');
+      // OS側の木は、ページの変更から遅れて更新されることがある。
+      const deadline = Date.now() + 3000;
+      for (;;) {
+        const seen = (await find('ui-input', 'OS操作入力')).value;
+        if (seen === 'bridge-ui') break;
+        assert(Date.now() < deadline, `OS側から見た入力欄の値が変わっていません: ${JSON.stringify(seen)}`);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
     });
     await check('ui-no-focus-steal', async () => {
       assert(before !== undefined, '開く前の状態を記録できていません');
       assert(pressed?.foregroundChanged === false, 'pressのあと前面のウィンドウを元へ戻せていません');
       // Windowsのpressはブラウザを一度前面に出してから戻すので、ブラウザの中のフォーカスは前後で変わる。
-      if ((process.env.CHROME_BRIDGE_OS || process.platform) === 'win32') return;
+      if (isWindows) return;
       assert(await front() === before, '最前面のウィンドウが変わりました');
     });
   } finally {
