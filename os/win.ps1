@@ -43,6 +43,10 @@ $Text = @{
   NoPress = '\u3053\u306e\u8981\u7d20\u306f\u62bc\u305b\u307e\u305b\u3093'
   # failed to press the element
   PressFailed = '\u8981\u7d20\u3092\u62bc\u305b\u307e\u305b\u3093'
+  # this element cannot be selected
+  NoSelect = '\u3053\u306e\u8981\u7d20\u306f\u9078\u629e\u3067\u304d\u307e\u305b\u3093'
+  # failed to select the element
+  SelectFailed = '\u8981\u7d20\u3092\u9078\u629e\u3067\u304d\u307e\u305b\u3093'
   # text is invalid
   BadText = 'text\u304c\u4e0d\u6b63\u3067\u3059'
   # this element does not accept a value
@@ -149,9 +153,20 @@ function Get-Name($element) {
 }
 
 # Guards against pressing an element that replaced another one at the same path with the same role.
-function Get-Checksum([string]$name, [string]$id) {
-  $hash = $Sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($name + [char]0 + $id))
+# Ancestors are mixed in so that buttons sharing one name and id (one per list item) get different values.
+function Get-Checksum([string]$name, [string]$id, [string[]]$ancestors) {
+  $source = $name + [char]0 + $id
+  foreach ($item in $ancestors) { $source = $source + [char]0 + $item }
+  $hash = $Sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($source))
   '{0:x2}{1:x2}' -f $hash[0], $hash[1]
+}
+
+# Nearest first, at most three, and only ancestors that have a name or an id.
+function Add-Ancestor([string[]]$ancestors, [string]$name, [string]$id) {
+  $next = New-Object System.Collections.Generic.List[string]
+  if ($name -or $id) { $next.Add($name + [char]0 + $id) }
+  foreach ($item in $ancestors) { if ($next.Count -lt 3) { $next.Add($item) } }
+  , $next.ToArray()
 }
 
 function Get-Actions($element) {
@@ -251,7 +266,7 @@ function Select-Window($request) {
   $entries[$index]
 }
 
-function Visit-Children($parent, [string]$prefix, [int]$depth, [bool]$inWeb, [bool]$skipDialogs) {
+function Visit-Children($parent, [string]$prefix, [int]$depth, [bool]$inWeb, [bool]$skipDialogs, [string[]]$ancestors) {
   $child = First-Child $parent $Cache
   $index = 0
   while ($null -ne $child -and -not $script:Stop) {
@@ -268,14 +283,14 @@ function Visit-Children($parent, [string]$prefix, [int]$depth, [bool]$inWeb, [bo
     $elementArea = if ($web) { 'web' } else { 'native' }
     $path = if ($prefix) { "$prefix.$index" } else { "$index" }
     $role = Get-Role $child
+    $name = Get-Name $child
     if (($script:Area -eq 'all' -or $script:Area -eq $elementArea) -and (-not $script:Role -or $script:Role -eq $role) -and (-not $script:Id -or $script:Id -eq $id)) {
-      $name = Get-Name $child
       if (-not $script:Name -or $name.ToLowerInvariant().Contains($script:Name)) {
         $script:Total++
         if ($script:Elements.Count -lt $script:Max) {
           $actions = Get-Actions $child
           $script:Elements.Add([ordered]@{
-              ref = "${path}:${role}:$(Get-Checksum $name $id)"
+              ref = "${path}:${role}:$(Get-Checksum $name $id $ancestors)"
               role = $role
               subrole = [string]$cached.ClassName
               id = $id
@@ -290,7 +305,7 @@ function Visit-Children($parent, [string]$prefix, [int]$depth, [bool]$inWeb, [bo
         } else { $script:Stop = $true }
       }
     }
-    if ($depth -lt $MaxDepth -and -not $script:Stop) { Visit-Children $child $path ($depth + 1) $web $false }
+    if ($depth -lt $MaxDepth -and -not $script:Stop) { Visit-Children $child $path ($depth + 1) $web $false (Add-Ancestor $ancestors $name $id) }
     $index++
     $child = Next-Sibling $child $Cache
   }
@@ -303,12 +318,13 @@ function Get-Tree($request) {
   $script:Name = ([string]$request.name).ToLowerInvariant()
   $script:Id = [string]$request.id
   $script:Max = if ($request.max -is [int] -and $request.max -gt 0) { $request.max } else { 300 }
+  $root = Add-Ancestor @() (Get-Name $entry.element) ([string]$entry.element.Cached.AutomationId)
   $walk = {
     $script:Elements = New-Object System.Collections.Generic.List[object]
     $script:Total = 0
     $script:Stop = $false
     $script:WebSeen = $false
-    Visit-Children $entry.element '' 1 $false (-not $entry.dialog)
+    Visit-Children $entry.element '' 1 $false (-not $entry.dialog) $root
   }
   & $walk
   # The first walk is what makes Chrome build the accessibility tree of the page.
@@ -330,8 +346,10 @@ function Resolve-Ref($request) {
   $entry = Select-Window $request
   $element = $entry.element
   $depth = 0
+  $ancestors = @()
   foreach ($part in $match.Groups[1].Value.Split('.')) {
     $depth++
+    $ancestors = Add-Ancestor $ancestors (Get-Name $element) ([string]$element.Cached.AutomationId)
     $wanted = 0
     $found = $null
     if ([int]::TryParse($part, [ref]$wanted)) {
@@ -350,7 +368,7 @@ function Resolve-Ref($request) {
   }
   $role = Get-Role $element
   $name = Get-Name $element
-  $same = $role -eq $match.Groups[2].Value -and (Get-Checksum $name ([string]$element.Cached.AutomationId)) -eq $match.Groups[3].Value
+  $same = $role -eq $match.Groups[2].Value -and (Get-Checksum $name ([string]$element.Cached.AutomationId) $ancestors) -eq $match.Groups[3].Value
   if (-not $same -or -not $script:Allowed.Contains([int]$element.Cached.ProcessId)) { Fail 'STALE_REF' 'Stale' @{ ref = $request.ref } }
   @{ element = $element; actions = (Get-Actions $element); summary = [ordered]@{ ref = $request.ref; role = $role; name = $name } }
 }
@@ -425,6 +443,24 @@ function Invoke-Press($request) {
   [ordered]@{ pressed = $target.summary; foregroundChanged = [bool](Restore-Foreground $before $knownHandles $request.pid $keepFront) }
 }
 
+function Invoke-Select($request) {
+  $target = Resolve-Ref $request
+  $element = $target.element
+  $actions = $target.actions
+  $knownHandles = $script:Handles
+  $before = $User32::GetForegroundWindow()
+  try {
+    Invoke-Guarded 'SelectFailed' $request {
+      if ($actions.Contains('SelectionItem')) { $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+      else { Fail 'BAD_ARGS' 'NoSelect' @{ ref = $request.ref; role = $target.summary.role } }
+    }
+  } catch {
+    [void](Restore-Foreground $before $knownHandles $request.pid $false)
+    throw
+  }
+  [ordered]@{ selected = $target.summary; foregroundChanged = [bool](Restore-Foreground $before $knownHandles $request.pid $false) }
+}
+
 function Set-ElementValue($request) {
   if ($request.text -isnot [string]) { Fail 'BAD_ARGS' 'BadText' }
   $target = Resolve-Ref $request
@@ -451,6 +487,7 @@ function Invoke-Request($request) {
     }
     'tree' { return Get-Tree $request }
     'press' { return Invoke-Press $request }
+    'select' { return Invoke-Select $request }
     'setValue' { return Set-ElementValue $request }
     # Internal: only Switch-FromNewProcess sends this.
     'foreground' { return [ordered]@{ switched = [bool]$User32::SetForegroundWindow([IntPtr][long]$request.handle) } }

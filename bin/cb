@@ -124,7 +124,7 @@ const commandUsage = {
   accessibility: 'cb accessibility -b <sel> -t <id> (--selector CSS | --ref N) [--json]',
   trace: 'cb trace -b <sel> -t <id> --seconds N --out PATH.json [--json]',
   extensions: 'cb extensions [list | get --id ID | enable --id ID --user-instructed | disable --id ID --user-instructed | uninstall --id ID --user-instructed | open --id ID (--details | --options | --path PATH) [--front | --window]] [-b <sel>] [--json]',
-  ui: 'cb ui (windows | tree --window N [--area all|web|native] [--role ROLE] [--name TEXT] [--id ID] [--max N] | press --window N --ref REF --user-approved | set-value --window N --ref REF --text "..." --user-instructed) -b <sel> [--json]',
+  ui: 'cb ui (windows | tree --window N [--area all|web|native] [--role ROLE] [--name TEXT] [--id ID] [--max N] | press --window N --ref REF --user-approved | select --window N --ref REF --user-approved | set-value --window N --ref REF --text "..." --user-instructed) -b <sel> [--json]',
   doctor: 'cb doctor [--json]',
   selftest: 'cb selftest -b <sel>',
   activate: 'cb activate -b <sel> -t <id>',
@@ -434,8 +434,8 @@ async function uiRequest(entry, args) {
   let response;
   const command = osDriverCommand();
   const { userApproved, userInstructed, ...input } = args;
-  if (args.op === 'press' && userApproved !== true) {
-    response = reject('NEEDS_CONFIRMATION', 'OS側のボタンを押すにはユーザーの承認が必要です', { ref: args.ref });
+  if (['press', 'select'].includes(args.op) && userApproved !== true) {
+    response = reject('NEEDS_CONFIRMATION', 'OS側の要素を押す・選ぶにはユーザーの承認が必要です', { ref: args.ref });
   } else if (args.op === 'setValue' && userInstructed !== true) {
     response = reject('INPUT_BLOCKED', 'OS側の値の設定にはユーザーの明示的な指示が必要です', { ref: args.ref });
   } else if (!command) {
@@ -1033,6 +1033,7 @@ async function main() {
         windows: [],
         tree: ['--window', '--area', '--role', '--name', '--id', '--max'],
         press: ['--window', '--ref', '--user-approved'],
+        select: ['--window', '--ref', '--user-approved'],
         'set-value': ['--window', '--ref', '--text', '--user-instructed'],
       };
       const action = positionals[0];
@@ -1054,7 +1055,7 @@ async function main() {
         args.max = options['--max'] === undefined ? 300 : integer(options['--max'], '--max');
         if (!Number.isSafeInteger(args.max) || args.max < 1 || args.max > 2000) usage('--max は1〜2000の整数で指定してください');
       }
-      if (action === 'press' || action === 'set-value') {
+      if (['press', 'select', 'set-value'].includes(action)) {
         if (!/^\d+(\.\d+){0,39}:[^\s:]+:[0-9a-f]{4}$/.test(options['--ref'] || '')) usage('--ref は tree が返した ref（例 0.3.1:AXButton:9f2c）で指定してください');
         args.ref = options['--ref'];
       }

@@ -95,6 +95,8 @@ async function runUiSelftest({ call, ui, check, url, output }) {
       const input = await find('ui-input', 'OS操作入力');
       const blocked = await ui({ op: 'press', window, ref: button.ref });
       assert(!blocked.ok && blocked.error.code === 'NEEDS_CONFIRMATION', 'フラグなしのpressが拒否されません');
+      const unselected = await ui({ op: 'select', window, ref: button.ref });
+      assert(!unselected.ok && unselected.error.code === 'NEEDS_CONFIRMATION', 'フラグなしのselectが拒否されません');
       const set = await ui({ op: 'setValue', window, ref: input.ref, text: 'blocked' });
       assert(!set.ok && set.error.code === 'INPUT_BLOCKED', 'フラグなしのset-valueが拒否されません');
       const state = await uiState();

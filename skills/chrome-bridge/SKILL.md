@@ -191,6 +191,7 @@ cb extensions open --id ID --details --window   # 専用ウィンドウで開く
 cb ui windows                                   # そのブラウザのウィンドウ一覧（index、title、minimized、focused）
 cb ui tree --window N --area web --id removeButton           # 要素の一覧（ref、role、id、name、value、actions）
 cb ui press --window N --ref 0.3.1:AXButton:9f2c --user-approved
+cb ui select --window N --ref 0.2.4:AXGroup:01ef --user-approved   # 一覧の行を選択された状態にする（押せない行に使う）
 cb ui set-value --window N --ref 0.4:AXTextField:00ab --text "..." --user-instructed
 cb close -t <tabId>                             # 専用ウィンドウごと閉じる
 ```
@@ -250,7 +251,26 @@ cb close -t <tabId>                                  # 専用ウィンドウを�
 - 名前の似た別物が検索結果に並ぶ。提供元とユーザー数で見分け、見分けがつかなければ入れない。
 - 入れた拡張が、本人のウィンドウにウェルカムページのタブを開き、アクティブにすることがある。`cb` が開いたタブではないので `cb close` は `NOT_OWNED` になる。閉じずに、開いたことをユーザーに伝える。
 
-フォルダからのインストール（「パッケージ化されていない拡張機能を読み込む」）は、macOSではできない。`loadUnpacked` を `press` するとフォルダ選択のパネル（`AXSheet`）が出るが、パスの入力欄がなく、行には `AXPress` がないので、`press` と `set-value` ではフォルダを指定できない。パネルは「キャンセル」（id `CancelButton`）で閉じ、ユーザーに読み込みを頼む。Windowsでは「Windowsで違う点」の手順で読み込める。
+フォルダからのインストール（「パッケージ化されていない拡張機能を読み込む」。デベロッパー モードがオンのときだけ）。macOSでは、フォルダ選択のパネルにパスの入力欄がないので、サイドバーで起点を選び、カラムを1階層ずつ `select` で下りる。
+
+```bash
+cb extensions open --id <chrome-bridgeのID> --details --window      # 詳細ページの closeButton（戻る）を press すると一覧ページになる
+cb ui press --window N --ref <loadUnpacked のref> --user-approved    # tree --area web --id loadUnpacked で探す
+cb ui windows                                        # role が AXSheet の1件がフォルダ選択のパネル
+cb ui tree --window S                                # サイドバーの AXRow のうち、目的のフォルダの上位にあたる行（ホームは AXImage「ホーム」を含む行）を探す
+cb ui select --window S --ref <その AXRow のref> --user-approved
+cb ui tree --window S --role AXGroup --name <次のフォルダ名>   # 名前が完全一致し、道筋がいちばん右のカラムのもの
+cb ui select --window S --ref <その AXGroup のref> --user-approved   # 目的のフォルダまで、この2行を1階層ずつ繰り返す
+cb ui tree --window S --id "where popup"             # value が目的のフォルダ名になっていることを確かめる
+cb ui press --window S --ref <OKButton のref> --user-approved
+cb extensions list                                   # 入ったことを確かめ、cb close -t <tabId> で専用ウィンドウを閉じる
+```
+
+- `select` のたびにカラムが増えて木が変わるので、毎回 `tree` を取り直す。
+- パネルにはユーザーのファイル名が並ぶ。目的のフォルダ以外の名前は読み上げず、記録にも残さない。ファイル名の欄（`AXTextField`）には `set-value` しない（改名になる）。
+- 名前が `.` で始まるフォルダはパネルに出ないので、この手順では選べない。やめるときは「キャンセル」（id `CancelButton`）を押す。
+- パネルが出ると、Chromeが前面に出ることがある。本人が作業中なら、先にそう伝える。
+- Windowsでは「Windowsで違う点」の手順（入力欄に `set-value`）で読み込む。
 
 `chrome://extensions` の一覧ページでは、`removeButton` と `enableToggle` が全拡張で同じidと名前になり、refの照合値も同じになる。別の拡張のボタンを押さないよう、一覧ページのこれらは押さず、削除は `cb extensions uninstall`、切り替えは `cb extensions enable / disable` を使う。
 

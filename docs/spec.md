@@ -469,6 +469,7 @@ cb ui windows -b <sel> [--json]
 cb ui tree -b <sel> --window N [--area all|web|native] [--role ROLE] [--name TEXT] [--id ID] [--max N] [--json]
 cb ui press -b <sel> --window N --ref REF --user-approved
 cb ui set-value -b <sel> --window N --ref REF --text "..." --user-instructed
+cb ui select -b <sel> --window N --ref REF --user-approved
 ```
 
 - 結果は既定でJSONをstdoutに出す。`--help` は接続なしで成功する。終了コードは既存どおり。
@@ -479,18 +480,21 @@ cb ui set-value -b <sel> --window N --ref REF --text "..." --user-instructed
   - `actions` は実行できるaction名の一覧。`--role` は役割の完全一致、`--name` は名前の部分一致（大文字小文字を無視）で絞る。
   - `--max` は既定300、上限2000。超えたら `truncated:true`。走査の深さは40まで。
   - `ref` は、ウィンドウからの子の番号をつないだ道筋、役割、名前とidから作る4桁の16進の照合値を `:` でつないだ文字列（例 `0.3.1:AXButton:9f2c`）。
+  - 照合値には、その要素の名前とidに加え、名前かidを持つ直近の祖先3つ分の名前とidも入れる（`--window` で選んだウィンドウ自身のタイトルを含む）。ダイアログの開閉などで道筋がずれたときに、別の場所の同名の要素を押さないため。
+  - 拡張機能の一覧ページ（`chrome://extensions`）では、項目ごとの `removeButton` `detailsButton` `enableToggle` が、祖先を含めても同じ照合値になる（項目を囲む要素が木に出ないため）。このページのこれらは押さない。有効化・無効化・削除は `cb extensions enable / disable / uninstall` を使い、項目ごとの画面が要るときは `extensions open --details` の詳細ページを使う。
   - `id` は、ページの要素ならHTMLのid、ネイティブ部品ならOSが持つ識別子（macOSは `AXDOMIdentifier`、なければ `AXIdentifier`。Windowsは AutomationId）。なければ空文字。`--id` は完全一致で絞る。文言はブラウザの表示言語で変わるので、手順では `id` を優先して探す。
 - `press`: `ref` の要素にpress相当のaction（macOSは `AXPress`）を実行し、`{pressed:{ref,role,name}}` を返す。`userApproved === true` が必須で、なければ実行前に `NEEDS_CONFIRMATION`。
   - macOSのChromeは、ページの中の要素に普段 `AXPress` を出さない（実行しても届かない）。対象に `AXPress` がないときだけ、ブラウザのアプリ要素の `AXEnhancedUserInterface` をtrueにし、`AXPress` が出るまで最大5秒待って押し、元の値へ戻す。待つ間に名前が変わったら `STALE_REF`、出なければ `BAD_ARGS`。戻す処理は成功・失敗のどちらでも行う。
 - `set-value`: `ref` の要素の値を設定し、`{set:{ref,role,name}}` を返す。`userInstructed === true` が必須で、なければ `INPUT_BLOCKED`。値を設定できない要素は `BAD_ARGS`。
-- `press` / `set-value` は、実行の直前に `ref` の道筋をたどり直し、役割か照合値が一致しなければ `STALE_REF`。`--window` の番号が範囲外なら `BAD_ARGS`。
+- `select`: `ref` の要素を選択された状態にし、`{selected:{ref,role,name},foregroundChanged}` を返す。`userApproved === true` が必須で、なければ `NEEDS_CONFIRMATION`。macOSは、対象の `AXSelected`、親の `AXSelectedChildren`、親の `AXSelectedRows` の順に、設定できるものを使う。WindowsはSelectionItemPatternのSelect。選択できない要素は `BAD_ARGS`。フォルダ選択のパネルで、サイドバーの行とカラムの行を順に選んで目的のフォルダまで下りるのに使う（macOSのパネルにはパスの入力欄がない）。
+- `press` / `set-value` / `select` は、実行の直前に `ref` の道筋をたどり直し、役割か照合値が一致しなければ `STALE_REF`。`--window` の番号が範囲外なら `BAD_ARGS`。
 
 ガードは最低線。OS側の操作はどのボタンでも押せるので、押してよいかの判断は呼び出し側（スキル）が先に行い、本人が明示的に頼んだ操作だけに `--user-approved` を付ける。
 
 ### ドライバの境界
 
 ```
-入力  {"op":"windows"|"tree"|"press"|"setValue", "pid":123, "window":0, "ref":"0.3.1:AXButton:9f2c", "text":"...", "area":"all", "role":"", "name":"", "id":"", "max":300}
+入力  {"op":"windows"|"tree"|"press"|"setValue"|"select", "pid":123, "window":0, "ref":"0.3.1:AXButton:9f2c", "text":"...", "area":"all", "role":"", "name":"", "id":"", "max":300}
 出力  {"ok":true,"result":{...}}  /  {"ok":false,"error":{"code":"...","message":"...","detail":{...}}}
 ```
 
@@ -541,6 +545,21 @@ cb ui set-value -b <sel> --window N --ref REF --text "..." --user-instructed
 - 「拡張機能を追加」の `press` で、4秒後には `cb extensions list` に出ていた（`installType` は normal）。その拡張が、インストール直後に自分のウェルカムページのタブを、最後にフォーカスされていた通常ウィンドウ（本人のウィンドウ）の末尾に、アクティブな状態で開いた。このタブは `cb` が開いたものではないので、`cb close` は `NOT_OWNED` になる。最前面のアプリは端末のままだった。
 - 一覧ページの `removeButton` の `press` では、macOSでは確認ダイアログが出た（Windowsでは出なかった）。`windows` の先頭に、役割 `AXWindow`・サブロール `AXUnknown`・タイトル「「<拡張名>」を削除しますか？」の別ウィンドウとして並び、シートではなかった。13要素。チェックボックス「不正行為を報告」（`AXCheckBox`、`value` は `0`、`AXPress`）、「キャンセル」と「削除」（`AXButton`、idは空文字、`AXPress`）。このとき最前面のアプリが端末からChromeに変わった。「キャンセル」の `press` で閉じ、拡張は残った。この経路での承認は試していない。
 - ページの中の要素への `press` を4回実行したあと、Chromeの `AXEnhancedUserInterface` はfalseに戻っていた。
+
+2026-12-10、macOS 27.2.1、Google Chrome 158.0.8127.108、接続中の1プロファイル（通常ウィンドウ2、うち1つは最小化）で、照合値に祖先を入れたあとと、フォルダ選択のパネルについて確認。操作したのは、`--window` で開いた専用ウィンドウの中と、そこから出たパネル・ダイアログだけ。キー入力とマウス操作は送っていない。
+
+- `node --test` は132件中127件成功、5件skip（Windows専用）。`cb reload` 後の `cb selftest` は50項目すべて成功。
+- 照合値に祖先の名前とidを入れても、一覧ページ（拡張16件）の `removeButton` `detailsButton` の照合値は16件とも同じ、`enableToggle` はオンとオフの2種類だけだった。カードにあたる要素は木に出ず、全カードの部品が `itemsList` の直下に同じ深さで並ぶので、祖先（`itemsList` `viewManager` `container`）が全カードで共通になる。ボタン自身の属性（`AXHelp` `AXURL` `AXLinkedUIElements` `AXDOMClassList` など）にも、拡張ごとに違う値はなかった。拡張を区別できる情報は、同じ深さで前に並ぶ兄弟（idが `name` の見出しと、`extension-id` の下のテキスト）にしかない。
+- フォルダ選択のパネルで、サイドバーの `AXRow` の `AXSelected` をtrueにすると、カラム表示がその場所の中身に切り替わった（戻り値0）。
+- カラムの行（`AXList` の子の `AXGroup`。名前はファイル名）は `AXSelected` を持たず、設定は -25205 だった。親の `AXList` の `AXSelectedChildren` にその行1件の配列を設定すると選択され、右に次のカラム（別の `AXList`）が増えて、フォルダの中身が出た。「場所:」（`where popup`）の `value` は、選択したフォルダの名前に変わった。
+- 行の `AXTextField` は `AXFilename` と `AXURL`（`file:///.file/id=...` の形）を持つが、どちらも設定できない。パネル（`AXSheet`、id `open-panel`）で設定できる属性は `AXSize` `AXPosition` `AXSections` だけで、パスやURLを直接渡せる属性はなかった。
+- `cb ui` だけで、拡張をフォルダから読み込めた。`loadUnpacked` を `press` → パネルのサイドバーのホームの行を `select` → カラムの `AXGroup` を名前で探して `select`、を5階層ぶん繰り返す → `OKButton` を `press`。3秒後には `cb extensions list` に出ていた（`installType` は development、有効）。行への `AXOpen`、検索欄の `AXConfirm`、`press` のaction の拡張は使わずに済んだので、試していない。
+- フォルダから読み込んだ拡張（`installType` が development）も、`cb extensions uninstall --user-instructed` → 確認ダイアログの「削除」を `press` で削除でき、3秒後までに一覧から消えた。ダイアログは12要素で、チェックボックス（不正行為を報告）はなかった。
+- 最前面のアプリが端末のときに `cb extensions uninstall` を実行すると、確認ダイアログが出た時点で最前面がChromeに変わった。「削除」を押したあともChromeのままだった。
+- `loadUnpacked` の `press` の前は最前面が端末で、パネルが出たあとはChromeだった（1回。以前の確認では端末のままだった。本人の操作による切り替えとは区別できていない）。
+- 削除の確認ダイアログを出してから約3秒後、「削除」を押す前に、ダイアログと専用ウィンドウが消えていたことが1回あった（`press` は `STALE_REF`、拡張は残った）。原因は未特定。やり直しでは削除できた。
+- 一連の操作のあと、Chromeの `AXEnhancedUserInterface` はfalseに戻っていた。
+- 未確認: 名前が `.` で始まるフォルダ（パネルに出ない）、ホームの外のフォルダ、項目数の多いフォルダでカラムの行がすべて木に出るか、アイコン表示やリスト表示に切り替えてあるパネル、Windowsでの `select` と、祖先を入れた照合値。
 
 ## Windows対応（2026-12-10）
 

@@ -3,6 +3,7 @@ ObjC.import('Foundation');
 
 const MAX_DEPTH = 40;
 const TEXT_LIMIT = 120;
+const ANCESTOR_LIMIT = 3;
 const ELEMENT_ATTRIBUTES = ['AXRole', 'AXSubrole', 'AXTitle', 'AXDescription', 'AXValue', 'AXEnabled', 'AXFocused', 'AXChildren', 'AXTitleUIElement', 'AXDOMIdentifier', 'AXIdentifier'];
 
 function fail(code, message, detail) {
@@ -75,14 +76,19 @@ function elementValue(info) {
   return String(info.rawValue).slice(0, TEXT_LIMIT);
 }
 
-// 道筋と役割が同じまま中身が入れ替わった要素を押さないための照合値。名前とidから作る。
-function checksum(name, id) {
-  const source = `${name}\u0000${id}`;
+// 道筋と役割が同じまま中身が入れ替わった要素を押さないための照合値。
+// 同じ名前とidのボタンが項目ごとに並ぶページでも区別できるよう、近い祖先の名前とidも混ぜる。
+function checksum(name, id, ancestors) {
+  const source = [name, id].concat(ancestors).join('\u0000');
   let hash = 0x811c9dc5;
   for (let index = 0; index < source.length; index += 1) {
     hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;
   }
   return ((hash ^ (hash >>> 16)) & 0xffff).toString(16).padStart(4, '0');
+}
+
+function withAncestor(ancestors, name, id) {
+  return name || id ? [`${name}\u0000${id}`].concat(ancestors).slice(0, ANCESTOR_LIMIT) : ancestors;
 }
 
 function actionNames(element) {
@@ -148,7 +154,7 @@ function tree(input) {
   const max = input.max || 300;
   const elements = [];
   let total = 0;
-  const walk = (element, path, inWeb) => {
+  const walk = (element, path, inWeb, ancestors) => {
     const info = readElement(element);
     const web = inWeb || info.role === 'AXWebArea';
     if (path.length) {
@@ -158,7 +164,7 @@ function tree(input) {
         total += 1;
         if (elements.length < max) {
           elements.push({
-            ref: `${path.join('.')}:${info.role}:${checksum(label, info.id)}`,
+            ref: `${path.join('.')}:${info.role}:${checksum(label, info.id, ancestors)}`,
             role: info.role,
             subrole: info.subrole,
             id: info.id,
@@ -173,12 +179,13 @@ function tree(input) {
         }
       }
     }
-    if (!info.children || path.length >= MAX_DEPTH) return;
+    if (!info.children || path.length >= MAX_DEPTH || !info.children.count) return;
+    const inner = withAncestor(ancestors, elementName(info), info.id);
     for (let index = 0; index < info.children.count; index += 1) {
-      walk(info.children.objectAtIndex(index), path.concat(index), web);
+      walk(info.children.objectAtIndex(index), path.concat(index), web, inner);
     }
   };
-  walk(entry.element, [], false);
+  walk(entry.element, [], false, []);
   return {
     window: { index: entry.summary.index, title: entry.summary.title },
     elements,
@@ -192,15 +199,17 @@ function resolve(input) {
   const match = /^(\d+(?:\.\d+)*):([^:]+):([0-9a-f]{4})$/.exec(String(input.ref));
   if (!match) fail('BAD_ARGS', 'refが不正です', { ref: input.ref });
   let element = selectWindow(input).element;
+  let info = readElement(element);
+  let ancestors = [];
   for (const part of match[1].split('.')) {
-    const children = copyAttribute(element, 'AXChildren').value;
     const index = Number(part);
-    if (!isKind(children, $.NSArray) || index >= children.count) stale();
-    element = children.objectAtIndex(index);
+    if (!info.children || index >= info.children.count) stale();
+    ancestors = withAncestor(ancestors, elementName(info), info.id);
+    element = info.children.objectAtIndex(index);
+    info = readElement(element);
   }
-  const info = readElement(element);
   const name = elementName(info);
-  if (info.role !== match[2] || checksum(name, info.id) !== match[3]) stale();
+  if (info.role !== match[2] || checksum(name, info.id, ancestors) !== match[3]) stale();
   return { element, summary: { ref: input.ref, role: info.role, name } };
 }
 
@@ -246,12 +255,35 @@ function press(input) {
   }
 }
 
+function isSettable(element, name) {
+  const settable = Ref();
+  return $.AXUIElementIsAttributeSettable(element, $(name), settable) === 0 && Boolean(settable[0]);
+}
+
+// 一覧の行にはAXPressがなく、自分のAXSelectedか、親が持つ選択中の一覧でしか選べない。
+function select(input) {
+  const target = resolve(input);
+  const parent = copyAttribute(target.element, 'AXParent').value;
+  const ways = [[target.element, 'AXSelected', ObjC.wrap(true)]];
+  if (isElement(parent)) {
+    const only = $.NSArray.arrayWithObject(target.element);
+    ways.push([parent, 'AXSelectedChildren', only], [parent, 'AXSelectedRows', only]);
+  }
+  const causes = [];
+  for (const [element, name, value] of ways) {
+    if (!isSettable(element, name)) continue;
+    const error = $.AXUIElementSetAttributeValue(element, $(name), value);
+    if (error === 0) return { selected: target.summary, foregroundChanged: false };
+    causes.push(`${name}: AXError ${error}`);
+  }
+  if (!causes.length) fail('BAD_ARGS', 'この要素は選択できません', { ref: input.ref, role: target.summary.role });
+  return fail('OS_FAILED', '要素を選択できません', { cause: causes.join(', '), ref: input.ref });
+}
+
 function setValue(input) {
   if (typeof input.text !== 'string') fail('BAD_ARGS', 'textが不正です');
   const target = resolve(input);
-  const settable = Ref();
-  const checked = $.AXUIElementIsAttributeSettable(target.element, $('AXValue'), settable);
-  if (checked !== 0 || !settable[0]) fail('BAD_ARGS', 'この要素には値を設定できません', { ref: input.ref, role: target.summary.role });
+  if (!isSettable(target.element, 'AXValue')) fail('BAD_ARGS', 'この要素には値を設定できません', { ref: input.ref, role: target.summary.role });
   const error = $.AXUIElementSetAttributeValue(target.element, $('AXValue'), $(input.text));
   if (error !== 0) fail('OS_FAILED', '値を設定できません', { cause: `AXValue: AXError ${error}`, ref: input.ref });
   return { set: target.summary };
@@ -265,6 +297,7 @@ function handle(input) {
   }
   if (input.op === 'tree') return tree(input);
   if (input.op === 'press') return press(input);
+  if (input.op === 'select') return select(input);
   if (input.op === 'setValue') return setValue(input);
   return fail('BAD_ARGS', 'opが不正です');
 }

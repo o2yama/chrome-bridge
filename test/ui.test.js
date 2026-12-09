@@ -68,6 +68,7 @@ test('uiは引数をドライバの入力に対応させ、browserPidを渡し�
     [['tree', '--window', '0'], { op: 'tree', pid: 4321, window: 0, area: 'all', role: '', name: '', id: '', max: 300 }],
     [['tree', '--window', '2', '--area', 'web', '--role', 'AXButton', '--name', '削除', '--id', 'removeButton', '--max', '2000'], { op: 'tree', pid: 4321, window: 2, area: 'web', role: 'AXButton', name: '削除', id: 'removeButton', max: 2000 }],
     [['press', '--window', '1', '--ref', '0.3.1:AXButton:9f2c', '--user-approved'], { op: 'press', pid: 4321, window: 1, ref: '0.3.1:AXButton:9f2c' }],
+    [['select', '--window', '1', '--ref', '0.2.4:AXGroup:01ef', '--user-approved'], { op: 'select', pid: 4321, window: 1, ref: '0.2.4:AXGroup:01ef' }],
     [['set-value', '--window', '1', '--ref', '4:AXTextField:00ab', '--text', 'こんにちは', '--user-instructed'], { op: 'setValue', pid: 4321, window: 1, ref: '4:AXTextField:00ab', text: 'こんにちは' }],
     [['set-value', '--window', '1', '--ref', '4:AXTextField:00ab', '--text', '', '--user-instructed'], { op: 'setValue', pid: 4321, window: 1, ref: '4:AXTextField:00ab', text: '' }],
   ];
@@ -83,6 +84,9 @@ test('uiは引数をドライバの入力に対応させ、browserPidを渡し�
 test('uiのガードはドライバを呼ぶ前に効く', async (t) => {
   const { run, inputs, failures } = await setup(t);
   let result = await run(['ui', 'press', '--window', '0', '--ref', '0:AXButton:9f2c', '--json']);
+  assert.equal(result.code, 1);
+  assert.equal(JSON.parse(result.stderr).code, 'NEEDS_CONFIRMATION');
+  result = await run(['ui', 'select', '--window', '0', '--ref', '0:AXRow:9f2c', '--json']);
   assert.equal(result.code, 1);
   assert.equal(JSON.parse(result.stderr).code, 'NEEDS_CONFIRMATION');
   result = await run(['ui', 'set-value', '--window', '0', '--ref', '0:AXTextField:00ab', '--text', 'x']);
@@ -101,6 +105,7 @@ test('uiの使い方の誤りは終了コード2で、ドライバを呼ばな�
     ['press', '--ref', '0:AXButton:9f2c', '--user-approved'], ['press', '--window', '0', '--user-approved'],
     ['press', '--window', '0', '--ref', '0.3.1', '--user-approved'], ['press', '--window', '0', '--ref', '0.3.1:AXButton', '--user-approved'], ['press', '--window', '0', '--ref', '0.3.1:AXButton:9F2C', '--user-approved'], ['press', '--window', '0', '--ref', '0:AXButton:9f2c', '--id', 'x', '--user-approved'], ['press', '--window', '0', '--ref', 'a.b:AXButton', '--user-approved'],
     ['press', '--window', '0', '--ref', '0:AXButton:9f2c', '--user-instructed'], ['press', '--window', '0', '--ref', '0:AXButton:9f2c', '--text', 'x', '--user-approved'],
+    ['select', '--window', '0', '--user-approved'], ['select', '--window', '0', '--ref', '0:AXRow', '--user-approved'], ['select', '--window', '0', '--ref', '0:AXRow:9f2c', '--user-instructed'], ['select', '--window', '0', '--ref', '0:AXRow:9f2c', '--text', 'x', '--user-approved'],
     ['set-value', '--window', '0', '--ref', '0:AXTextField:00ab', '--user-instructed'], ['set-value', '--window', '0', '--ref', '0:AXTextField:00ab', '--text', 'x', '--user-approved'],
   ];
   for (const argv of invalid) {
@@ -171,4 +176,27 @@ test('uiのhelpとopen --windowのCLI検証', async (t) => {
     assert.equal((await run(['open', 'https://example.com/', '--window', ...extra])).code, 2);
   }
   assert.equal(requests.length, before);
+});
+
+test('macOS: 照合値は直近の祖先3つ分の名前とidで変わる', { skip: process.platform !== 'darwin' && 'macOS専用' }, () => {
+  const { execFileSync } = require('node:child_process');
+  const source = fs.readFileSync(path.join(projectRoot, 'os/mac.js'), 'utf8');
+  const probe = `
+function run() {
+  let ancestors = [];
+  for (const [name, id] of [['一覧', 'list'], ['', ''], ['拡張A', ''], ['', 'card'], ['', 'actions']]) ancestors = withAncestor(ancestors, name, id);
+  return JSON.stringify({
+    ancestors,
+    plain: checksum('削除', 'removeButton', []),
+    first: checksum('削除', 'removeButton', withAncestor([], '拡張A', '')),
+    second: checksum('削除', 'removeButton', withAncestor([], '拡張B', '')),
+    again: checksum('削除', 'removeButton', withAncestor([], '拡張A', '')),
+  });
+}`;
+  const result = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', source + probe], { encoding: 'utf8' }));
+  assert.deepEqual(result.ancestors, ['\u0000actions', '\u0000card', '拡張A\u0000']);
+  assert.match(result.plain, /^[0-9a-f]{4}$/);
+  assert.equal(result.first, result.again);
+  assert.notEqual(result.first, result.second);
+  assert.notEqual(result.first, result.plain);
 });
