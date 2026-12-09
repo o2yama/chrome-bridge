@@ -22,7 +22,7 @@ cb ──UNIXソケット──> host ──Native Messaging(stdio)──> 拡�
 
 ## 拡張機能
 
-- permissions: `tabGroups` `debugger` `tabs` `scripting` `identity` `identity.email` `alarms` `storage` `nativeMessaging`。host_permissions: `<all_urls>`。`"incognito": "spanning"`。
+- permissions: `tabGroups` `debugger` `tabs` `scripting` `identity` `identity.email` `alarms` `storage` `nativeMessaging` `management`。host_permissions: `<all_urls>`。`"incognito": "spanning"`。
 - manifestに `key` を入れて拡張IDを固定する。IDは `extension/EXTENSION_ID`（改行なしの32文字）に書き出す。秘密鍵は残さない。
 - ページ内の処理は `chrome.scripting.executeScript`（isolated world）で行う。要素の参照は isolated world 内の配列で持ち、参照用のDOM属性は足さない。style add だけは明示された試し書き用の style 要素を追加する。
 
@@ -385,3 +385,279 @@ IndexedDBの標準deleteDatabase()は、他の接続によるblocked後に取り
 - IndexedDBのJSON以外の構造化複製値（Blob/Map等）は型・サイズ等の要約となり、`serializationLimited:true`。Service Workerの代替APIではregistrationId/runningStatusはnull。SW update/unregisterも取消APIがなく、TIMEOUTでpendingMayComplete=trueなら処理が後から完了し得る。
 
 変更ファイルと検証ログは [検証記録](devtools-verification-2026-12-03.md) を参照。
+
+## 拡張機能の管理（2026-12-10）
+
+他の拡張機能を、拡張の中から届く範囲で管理する。manifestのpermissionsに `management` を足す（unpackedなので再承認は起きない）。削除、インストール、他の拡張の画面の読み取りとクリックは、Chromeが拡張からの操作を拒否するため、ここには含めない。それらはOS側の操作として別の節で定める。
+
+### CLIと要求
+
+```
+cb extensions [list] [-b <sel>] [--json]
+cb extensions get -b <sel> --id ID [--json]
+cb extensions enable -b <sel> --id ID --user-instructed
+cb extensions disable -b <sel> --id ID --user-instructed
+cb extensions open -b <sel> --id ID (--details | --options | --path PATH) [--front]
+```
+
+拡張cmdは `extensions`。argsは `action`（省略はlist）、`id`、`userInstructed`、`page`（`details` / `options` / `path`）、`path`、`front`。tabIdは取らない。結果は既定でJSONをstdoutに出す。`--help` は接続なしで成功する。終了コードは既存どおり。
+
+| action | result |
+|---|---|
+| `list` | `{extensions:[{id,name,version,type,enabled,installType,mayDisable,disabledReason,optionsUrl,isSelf}],total}`。`management.getAll` の全件（アプリ・テーマも `type` で区別して含める）。nameの昇順 |
+| `get` | listの1件に `description`,`homepageUrl`,`permissions`,`hostPermissions` を足したもの |
+| `enable` / `disable` | `{id,enabled}`（変更後の状態） |
+| `open` | `{tabId,url,title}` |
+
+- `disabledReason` は無効でないときnull。`isSelf` はchrome-bridge自身ならtrue。
+- `enable` / `disable` は `userInstructed === true` が必須。なければ副作用の前に `INPUT_BLOCKED`。
+- 自分自身への `enable` / `disable` は `BAD_ARGS`（無効化するとブリッジが切れて戻せない）。
+- `mayDisable` がfalse（ポリシー導入など）の拡張への `disable` は、呼ぶ前に `EXTENSION_LOCKED`。
+- 存在しないidは `NO_SUCH_EXTENSION`。idは32文字のa〜pでなければ `BAD_ARGS`。
+- `management.setEnabled` が失敗したら `EXTENSION_LOCKED` とし、`detail.cause` にChromeのエラー文を入れる。権限増加で無効化された拡張の有効化はユーザージェスチャーが要るため、ここに落ちる。
+- `open` の遷移先は、`details` が `chrome://extensions/?id=<ID>`、`options` がその拡張の `optionsUrl`（空なら `NO_SUCH_RESOURCE`）、`path` が `chrome-extension://<ID>/<PATH>`。PATHは先頭の `/` を除き、`..` を含むもの・スキームやホストを含むものは `BAD_ARGS`。
+- `open` で作るタブは既存の `open` と同じ扱いにする。Bridgeグループへ入れ、所有権を持ち、`close` で閉じられる。既定は非アクティブで、`front` のときだけ前面化する。同じURLのタブの再利用はしない。読み込み完了か15秒まで待つ。
+- 開いたタブは他の拡張のページか `chrome://` なので、`read` / `click` などは `CANNOT_ACCESS_PAGE` になる。これは仕様どおり。
+- ストアのページは既存の `cb open https://chromewebstore.google.com/detail/<ID>` で開ける。専用の指定は足さない。
+
+追加エラーcode: `NO_SUCH_EXTENSION` `EXTENSION_LOCKED`
+
+### テスト
+
+- node --test: 引数の検証、ガード（userInstructedなし、自分自身、mayDisable false、不正なid・path）、list / get の整形、setEnabled失敗時のcode、openの遷移先と所有権、CLIのhelpと終了コード。
+- selftest: `extensions-list`（自分自身が `isSelf:true` で含まれる）、`extensions-guard`（`disable` がフラグなしで `INPUT_BLOCKED`）、`extensions-open`（自分自身の `--path popup.html` が開けて閉じられる）。selftestは他の拡張を有効化・無効化しない。
+
+### 実機で確認した事実
+
+2026-12-10、Google Chrome 158.0.8127.108、接続中の1プロファイル（通常ウィンドウ2、シークレットなし）で確認。
+
+- manifestに `management` を足したあと、`cb reload` だけで `chrome.management` が使えた。再承認の表示やChrome画面での読み込み直しは要らなかった。
+- `node --test` は109件すべて成功。`cb reload` 後の `cb selftest` は43項目すべて成功（`extensions-list` `extensions-guard` `extensions-open` を含む）。
+- `cb extensions list` は16件を返した。`installType` は normal / development / sideload、無効な拡張の `disabledReason` は `unknown` だった。`type` は16件とも extension で、アプリ・テーマは入っていなかった。
+- 自分以外の拡張1つ（ストアから入れた有効な拡張）で `get` を実行し、`optionsUrl` `permissions` `hostPermissions` を取得できた。
+- 同じ拡張への `open --details` は `chrome://extensions/?id=<ID>` のタブを開き、URLとタイトル（`拡張機能 - <拡張名>`）が取れた。`open --options` は `chrome-extension://<ID>/html/options.html` を開き、URLとタイトルが取れた。どちらも非アクティブでBridgeグループに入り、status は complete、`cb close` で閉じられた。開く前後で各ウィンドウのアクティブタブとタブ数は変わらなかった。
+- 開いた2つのタブへの `cb read` と `cb elements` は、どちらも `CANNOT_ACCESS_PAGE` だった。
+- 未確認: 他の拡張への `enable` / `disable` の実行（本人の拡張を切り替えないため、実機では試していない。`setEnabled` の成功・失敗は node:test の模擬APIで確認）、`mayDisable:false` の拡張と `EXTENSION_LOCKED`（該当する拡張が入っていない）、アプリ・テーマの `type`、シークレットウィンドウが最後にフォーカスされている状態での `open`、Chrome以外のブラウザ（Arcなど）。
+
+## OS側の操作（2026-12-10）
+
+拡張から触れない画面（`chrome://extensions`、Chromeウェブストア、他の拡張のページ、「拡張機能を追加」や削除確認などのネイティブダイアログ、フォルダ選択）を、OSのアクセシビリティAPIで読んで押す。削除・インストール・他の拡張の画面操作は、この節のコマンドを組み合わせて行う。手順はスキルに書く。
+
+### 構成
+
+```
+cb ──子プロセス──> OSドライバ ──アクセシビリティAPI──> ブラウザのウィンドウ
+```
+
+- OSドライバは `cb` が直接起動する。hostと拡張は経由しない（アクセシビリティの許可は `cb` を呼ぶ端末アプリに付くため）。
+- ドライバはOSごとに1ファイル。macOSは `os/mac.js`（`osascript -l JavaScript` で動かすJXA。ObjCブリッジでAXのC APIを直接呼ぶ。System Eventsは遅く、ページ部分を読めないので使わない）。Windowsは `os/win.ps1`（別途定める）。OS標準のものだけを使い、ビルド成果物は持たない。
+- ドライバの入出力は、標準入力のJSON 1つと標準出力のJSON 1つ。形は下の「ドライバの境界」。`cb` はOSを見てドライバを選ぶだけで、OSごとの分岐を他に持たない。
+- 操作できる相手は、`-b` で選んだブラウザのプロセスが持つウィンドウだけ。hostは `hello` の結果に `browserPid`（hostの親プロセスのpid）を足し、`cb` はそれをドライバへ渡す。ドライバは他のpidの要素に触れない。
+- マウスカーソルは動かさない。キー入力も送らない。押すのはアクセシビリティのaction（macOSは `AXPress`）、入力は値の設定（`AXValue`）で行う。ウィンドウを前面に出さない。
+
+### 専用ウィンドウ
+
+アクセシビリティの木に出るのは、各ウィンドウでアクティブなタブの中身だけで、裏のタブは出ない。本人のタブを切り替えないため、OS側で操作するページは専用のウィンドウで開く。
+
+- `extensions open` と `open` に `window?: true`（CLI `--window`）を足す。`chrome.windows.create({url, focused:false})` で新しい通常ウィンドウを作り、そのタブを所有する。Bridgeグループには入れない。結果に `windowId` を足す。`close` でそのタブを閉じるとウィンドウも消える。
+- `window` と `front` / `tab` / `new` は併用できない（`BAD_ARGS`）。再利用の検索はしない。
+
+### CLI
+
+```
+cb ui windows -b <sel> [--json]
+cb ui tree -b <sel> --window N [--area all|web|native] [--role ROLE] [--name TEXT] [--id ID] [--max N] [--json]
+cb ui press -b <sel> --window N --ref REF --user-approved
+cb ui set-value -b <sel> --window N --ref REF --text "..." --user-instructed
+```
+
+- 結果は既定でJSONをstdoutに出す。`--help` は接続なしで成功する。終了コードは既存どおり。
+- `windows`: そのブラウザのウィンドウ一覧 `{windows:[{index,title,role,subrole,minimized,focused}],total}`。ダイアログやシートも1件として含める。`index` はこの呼び出しでの並び順で、次の呼び出しでは変わりうる。
+- `tree`: `{window:{index,title},elements:[{ref,role,subrole,id,name,value,enabled,focused,actions,area,depth}],total,truncated}`。
+  - `area` は、ページの中身（macOSは `AXWebArea` の配下）なら `web`、それ以外は `native`。`--area` の既定は `all`。
+  - `name` は title・description・ラベルのうち最初に空でないもの。120字まで。`value` は文字列化して120字まで。パスワード欄（`AXSecureTextField` など）の `value` は出さない。
+  - `actions` は実行できるaction名の一覧。`--role` は役割の完全一致、`--name` は名前の部分一致（大文字小文字を無視）で絞る。
+  - `--max` は既定300、上限2000。超えたら `truncated:true`。走査の深さは40まで。
+  - `ref` は、ウィンドウからの子の番号をつないだ道筋、役割、名前とidから作る4桁の16進の照合値を `:` でつないだ文字列（例 `0.3.1:AXButton:9f2c`）。
+  - `id` は、ページの要素ならHTMLのid、ネイティブ部品ならOSが持つ識別子（macOSは `AXDOMIdentifier`、なければ `AXIdentifier`。Windowsは AutomationId）。なければ空文字。`--id` は完全一致で絞る。文言はブラウザの表示言語で変わるので、手順では `id` を優先して探す。
+- `press`: `ref` の要素にpress相当のaction（macOSは `AXPress`）を実行し、`{pressed:{ref,role,name}}` を返す。`userApproved === true` が必須で、なければ実行前に `NEEDS_CONFIRMATION`。
+  - macOSのChromeは、ページの中の要素に普段 `AXPress` を出さない（実行しても届かない）。対象に `AXPress` がないときだけ、ブラウザのアプリ要素の `AXEnhancedUserInterface` をtrueにし、`AXPress` が出るまで最大5秒待って押し、元の値へ戻す。待つ間に名前が変わったら `STALE_REF`、出なければ `BAD_ARGS`。戻す処理は成功・失敗のどちらでも行う。
+- `set-value`: `ref` の要素の値を設定し、`{set:{ref,role,name}}` を返す。`userInstructed === true` が必須で、なければ `INPUT_BLOCKED`。値を設定できない要素は `BAD_ARGS`。
+- `press` / `set-value` は、実行の直前に `ref` の道筋をたどり直し、役割か照合値が一致しなければ `STALE_REF`。`--window` の番号が範囲外なら `BAD_ARGS`。
+
+ガードは最低線。OS側の操作はどのボタンでも押せるので、押してよいかの判断は呼び出し側（スキル）が先に行い、本人が明示的に頼んだ操作だけに `--user-approved` を付ける。
+
+### ドライバの境界
+
+```
+入力  {"op":"windows"|"tree"|"press"|"setValue", "pid":123, "window":0, "ref":"0.3.1:AXButton:9f2c", "text":"...", "area":"all", "role":"", "name":"", "id":"", "max":300}
+出力  {"ok":true,"result":{...}}  /  {"ok":false,"error":{"code":"...","message":"...","detail":{...}}}
+```
+
+- resultは上のCLIの結果と同じ形。ガード（userApproved / userInstructed）は `cb` 側で判定し、ドライバには渡さない。
+- 追加エラーcode: `OS_PERMISSION`（アクセシビリティの許可がない。`detail.hint` に付与の手順）、`OS_UNSUPPORTED`（対応するドライバがないOS）、`OS_FAILED`（APIの呼び出しに失敗。`detail.cause`）。
+- ドライバは30秒で打ち切り、`TIMEOUT`。`OS_PERMISSION` `OS_FAILED` は failures.jsonl に記録する。
+
+### テスト
+
+- node --test: CLIの引数検証、ガード、ドライバ選択、ドライバ応答の整形とエラーの対応（ドライバは模擬の実行ファイルに差し替える）、`open --window` の引数検証と所有権。
+- selftest（macOS）: `ui-windows`（一覧に1件以上）、`ui-tree`（selftestページを `--window` で開き、`--area web` にページのボタンが名前付きで出る）、`ui-guard`（フラグなしの `press` が `NEEDS_CONFIRMATION`、`set-value` が `INPUT_BLOCKED`）、`ui-press`（ページのボタンを押すと表示が変わる。`read` で確かめる）、`ui-set-value`（入力欄に値が入る）、`ui-no-focus-steal`（前後で最前面のアプリとウィンドウが変わらない）。最後に専用ウィンドウを閉じる。アクセシビリティの許可がなければ、これらはskipとして理由を出し、失敗にしない。
+
+### 実機で確認した事実
+
+2026-12-10、macOS 27.2.1、Google Chrome 158.0.8127.108 で、実装前の実験として確認。
+
+- JXAのObjCブリッジからAXのC API（`AXUIElementCreateApplication`、`AXUIElementCopyAttributeValue`）を直接呼べた。2ウィンドウ合計約1100要素の走査が約0.6秒。System Eventsは96要素で約5秒かかり、ページ部分の中身は読めなかった。
+- アクティブなタブの中身は `AXWebArea` の配下に出た（リンク、ボタン、テキスト、チェックボックスが名前付き）。最小化中のウィンドウでも読めた。裏のタブは、タブのタイトルしか取れなかった。
+- `AXManualAccessibility` はget・setとも失敗した（-25205）。設定しなくても中身は出ていたが、Chrome起動直後から出るかは未確認。
+- ツールバーのボタン、タブ、メニュー項目は役割・名前・action名（`AXPress` など）が取れた。actionの実行はまだ試していない。
+- `chrome://extensions`、ウェブストア、拡張のポップアップ、「拡張機能を追加」ダイアログの見え方は未確認。
+
+2026-12-10、macOS 27.2.1、Google Chrome 158.0.8127.108、接続中の1プロファイル（通常ウィンドウ2、うち1つは最小化）で、実装後に確認。最前面のアプリは端末で、Chromeは起動から時間が経っていた。
+
+- `node --test` は116件すべて成功。`cb reload` 後の `hello` に `browserPid` が入り、`cb selftest` は49項目すべて成功（`ui-windows` `ui-tree` `ui-guard` `ui-press` `ui-set-value` `ui-no-focus-steal` を含む）。
+- ページの中のボタンは、通常の状態では `actions` に `AXPress` が出ず（`AXShowMenu` と `AXScrollToVisible` だけ。一部のリンクには出る）、`AXUIElementPerformAction` で `AXPress` を実行すると成功（0）が返るが、ページには何も届かなかった。ツールバーなどネイティブ部分のボタンには `AXPress` が出ていた。
+- Chromeのアプリ要素の `AXEnhancedUserInterface` をtrueにすると、約1秒後にページのボタンの `actions` に `AXPress` が出て、実行するとページのclickが発火した。設定の戻り値は -25208 だが、読み直すと値は変わっていた。falseに戻すと元の状態に戻った。この間、refの道筋は変わらなかった（selftestページで確認）。
+- このため `press` は、対象に `AXPress` が出ていないときだけ `AXEnhancedUserInterface` をtrueにし、`AXPress` が出るのを最大5秒待って押し、0.3秒後に元の値へ戻す。待つ間に名前が変わったら `STALE_REF`、出なければ `BAD_ARGS`。selftestページのボタンで、`press` は1回あたり約2.7秒だった。
+- `AXValue` の設定は通常の状態のままで入力欄に届き、ページのinputイベントが発火した。値を設定できない要素（ボタン）は `BAD_ARGS` になった。
+- `--window` で開いた専用ウィンドウは、OS側の一覧ではフォーカス中のウィンドウの次に並んだ。開く前後で、最前面のアプリ、Chromeの先頭のウィンドウ、フォーカス中のウィンドウは変わらなかった。`close` でウィンドウごと消え、一覧は開く前と同じに戻った。
+- 自分以外の拡張1つで `extensions open --details --window` を実行し、`ui tree --area web` で `chrome://extensions/?id=<ID>` の中身を読めた（115要素）。有効・無効のトグルは役割 `AXCheckBox`・サブロール `AXSwitch` で名前付き、「拡張機能を削除」は役割 `AXLink` で名前付きだった。ボタン4、チェックボックス7、リンク8のすべてに名前があった。トグルの `value` は空文字で、オン・オフは名前の文言にしか出ていなかった。どれも `actions` に `AXPress` はなかった。押してはいない。
+- 同じ拡張の `--options --window` でも、`chrome-extension://` のページの中身を読めた（見出し、チェックボックス、ボタンが名前付き）。
+- どちらのページも、開いてから1秒以内の最初の `tree` で `AXWebArea` の中身が出た。待ちは要らなかった。同じタブへの `cb read` は `CANNOT_ACCESS_PAGE` のままだった。
+- 専用ウィンドウの `--area native` は64要素だった。
+- `ui tree` は、ページ部分を含む約220要素のウィンドウで約0.6秒だった。
+- 未確認: Chrome起動直後に `AXWebArea` の中身がすぐ出るか、`chrome://extensions` とウェブストアのボタン・リンク・トグルへの `press` の実行（本人の拡張を変更しないため押していない）、「拡張機能を追加」や削除確認などのネイティブダイアログとシートの見え方（`windows` はウィンドウ直下の `AXSheet` を1件として並べる実装だが、実物では試していない）、フォルダ選択、ウェブストアのページ、`AXEnhancedUserInterface` を立てている間のChromeや他のアプリへの影響、アクセシビリティの許可がない状態（`OS_PERMISSION`）、最小化したウィンドウへの `press`、シークレットウィンドウ、Chrome以外のブラウザ、非常に大きいページでの `tree` の所要時間。
+
+2026-12-10、macOS 27.2.1、Google Chrome 158.0.8127.108、接続中の1プロファイル（通常ウィンドウ2、うち1つは最小化）で、拡張機能のインストールと削除の通し確認として確認。最前面のアプリは端末だった。押したのは、`--window` で開いた専用ウィンドウの中と、そこから出たダイアログだけ。
+
+- `chrome://extensions/?id=<ID>` の詳細ページにも、ツールバーの `devMode`（役割 `AXCheckBox`・サブロール `AXSwitch`）と、デベロッパー モードがオンのときの `loadUnpacked` `packExtensions` `updateNow` が出た。`devMode` の `value` は空文字で、オン・オフは `loadUnpacked` が木にあるかで見分けた。デベロッパー モードは最初からオンで、切り替えていない。
+- 詳細ページの `closeButton`（戻る）を `press` すると、同じ専用ウィンドウが一覧ページに移った。一覧ページの `--area web` は332要素。拡張ごとのカードは入れ子にならず、`icon-wrapper` `name` `description` `extension-id` `detailsButton` `removeButton` `enableToggle` の順に同じ深さで並ぶ。`removeButton` と `enableToggle` は全カードで id・名前が同じなので、refの照合値も同じになる。どの拡張のボタンかは、直前の `name` の見出しからの並び順でしか見分けられない。
+- `loadUnpacked` の `press` で、約1.5秒後までにフォルダ選択のパネルが出た。`windows` では専用ウィンドウの直後に、役割 `AXSheet`・タイトル空文字の1件として並んだ（pidはChrome本体と同じ）。98要素。サイドバー（`AXOutline`）、カラム表示（`AXBrowser`）、「場所:」の `AXPopUpButton`（id `where popup`）、検索欄（`AXTextField`・サブロール `AXSearchField`、id `Search`）、説明文（id `_messageTextField`）、「キャンセル」（`AXButton`、id `CancelButton`、`AXPress`）、「選択」（`AXButton`、id `OKButton`、`AXPress`）があった。パスを入力する欄はなかった。
+- このパネルでは、`set-value` と `press` だけでフォルダを指定できなかった。サイドバーとカラムの行には `AXPress` がない（行は `AXShowDefaultUI` `AXShowAlternateUI`、ファイル名の欄は `AXOpen` `AXConfirm`）。検索欄は `set-value` で値が入ったが、3秒待っても検索は始まらず、一覧は変わらなかった（検索欄のactionは `AXShowMenu` `AXConfirm`）。設定できる属性は、サイドバーの行の `AXSelected`、`AXOutline` の `AXSelectedRows`、カラムの `AXList` の `AXSelectedChildren` で、どれも今のドライバのop（`press` は `AXPress`、`setValue` は `AXValue`）では触れない。ファイル名の欄への `set-value`、「場所:」と検索のメニューを開く `press` は試していない。「キャンセル」の `press` でパネルは閉じた。フォルダからの読み込みは未達。
+- パネルが出たあと、専用ウィンドウは `windows` の先頭に移り、パネルを閉じると `focused`（`AXMain`）がtrueになった。最前面のアプリは端末のままだった。専用ウィンドウを `close` すると、元のウィンドウが先頭に戻った。
+- ウェブストアの検索結果ページ（`cb open https://chromewebstore.google.com/search/<語> --window`）は `--area web` で185要素。結果ごとに、名前の `AXLink` と `AXHeading`、提供元のドメイン、説明文が読めた。リンク先のURLは木に出ない。
+- ウェブストアの詳細ページ（`/detail/<ID>`）は264要素。名前、提供元、評価の件数、ユーザー数、バージョン、更新日が `AXStaticText` / `AXLink` で読めた。「Chrome に追加」は `AXButton`（idは空文字、`actions` に `AXPress` なし）。開いてから3秒後の `tree` で中身が出ていた。
+- 「Chrome に追加」の `press` で、2秒後までに確認ダイアログが出た。`windows` では専用ウィンドウの直後に、役割 `AXSheet`・タイトル「「<拡張名>」を追加しますか？」の1件として並んだ。21要素。見出し（`AXHeading`）、権限の文（`AXStaticText` が `value` に持つ）、「キャンセル」と「拡張機能を追加」（どちらも `AXButton`、idは空文字、`AXPress` あり）。チェックボックスはなかった。
+- 「拡張機能を追加」の `press` で、4秒後には `cb extensions list` に出ていた（`installType` は normal）。その拡張が、インストール直後に自分のウェルカムページのタブを、最後にフォーカスされていた通常ウィンドウ（本人のウィンドウ）の末尾に、アクティブな状態で開いた。このタブは `cb` が開いたものではないので、`cb close` は `NOT_OWNED` になる。最前面のアプリは端末のままだった。
+- 一覧ページの `removeButton` の `press` では、macOSでは確認ダイアログが出た（Windowsでは出なかった）。`windows` の先頭に、役割 `AXWindow`・サブロール `AXUnknown`・タイトル「「<拡張名>」を削除しますか？」の別ウィンドウとして並び、シートではなかった。13要素。チェックボックス「不正行為を報告」（`AXCheckBox`、`value` は `0`、`AXPress`）、「キャンセル」と「削除」（`AXButton`、idは空文字、`AXPress`）。このとき最前面のアプリが端末からChromeに変わった。「キャンセル」の `press` で閉じ、拡張は残った。この経路での承認は試していない。
+- ページの中の要素への `press` を4回実行したあと、Chromeの `AXEnhancedUserInterface` はfalseに戻っていた。
+
+## Windows対応（2026-12-10）
+
+macOSと同じコマンドをWindowsでも動かす。メッセージ形式、コマンド、ガード、終了コードは変えない。OSで変わるのは下の表の箇所だけで、分岐は `bin/cb` と `host/host.js` の中の、OSごとの値を返す関数にまとめる。対象のブラウザはGoogle Chromeだけ（WindowsのArcは対象外）。
+
+| 箇所 | macOS | Windows |
+|---|---|---|
+| ホストの登録 | `NativeMessagingHosts/` にマニフェストを置く | マニフェストを `%USERPROFILE%\.chrome-bridge\com.o2yama.chrome_bridge.json` に置き、レジストリ `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.o2yama.chrome_bridge` の既定値にそのパスを書く（`reg.exe add`） |
+| ホストの起動 | `host/run-host.sh` | `host\run-host.bat`（install時に生成。`@echo off` のあと、`process.execPath` の絶対パスで `host\host.js` を起動する。パスは二重引用符で囲む） |
+| cb⇄hostの接続 | `~/.chrome-bridge/run/<pid>.sock` | 名前付きパイプ `\\.\pipe\chrome-bridge-<hostのpid>`。hostは目印として空ファイル `~/.chrome-bridge/run/<pid>.pipe` を作り、終了時に消す。`cb` は目印を列挙してパイプ名を作る。つながらない目印は残骸として消す |
+| ブラウザのプロセス | hostの親プロセス | hostの親は `cmd.exe` なので、その親（`chrome.exe`）。`browserPid` と `browserApp` はここから取る。取得はPowerShellの `Get-CimInstance Win32_Process` を1回だけ呼ぶ |
+| プロファイル表示名 | `~/Library/Application Support/Google/Chrome/Local State` | そのブラウザのプロセスのコマンドラインに `--user-data-dir` があればその中、なければ `%LOCALAPPDATA%\Google\Chrome\User Data` の `Local State` |
+| OSドライバ | `os/mac.js`（osascript） | `os/win.ps1`（`powershell.exe -NoProfile -ExecutionPolicy Bypass -File`。別途定める） |
+
+- Windowsの `browserApp` は、ブラウザの実行ファイル名から `.exe` を取ったもの。`chrome` だけはmacOSと同じ `Google Chrome` にする。hostの親が `cmd.exe` でなければ、親そのものをブラウザとみなす。
+- Windowsでは、ブラウザのコマンドラインに `--user-data-dir` があるとき、`hello` の結果に `userDataDir` を足す（コマンドラインを読めるのはhostだけなので、`cb` へ渡す）。
+- 環境変数 `CHROME_BRIDGE_REGISTRY_KEY` でレジストリのキーを差し替えられる。テストが本物の登録を上書きしないためのもの。
+- 改行コードは `.gitattributes` でLFに固定する（`host/run-host.bat` は生成物でCRLF）。
+- 実行ディレクトリの権限（700 / 600）はmacOSだけに適用する。Windowsのパイプの既定のアクセス権で他ユーザーから書き込めないかは、実機で確かめて追記する。
+- `selftestRequested` で起動する子プロセス、failures.jsonl、trace の書き出しは、パスの組み立てを `path` モジュールに任せ、OSの分岐を足さない。
+- `cb install` の案内文は、OSに合った手順とパスを表示する。
+- node --test はmacOSとWindowsの両方で全件成功させる。OSごとの値を返す関数は、OS名を引数に取る形にして、どちらのOSでも両方の値をテストできるようにする。パイプやレジストリに触るテストは、そのOSでだけ実行し、他方ではskipする。
+
+### 実機で確認した事実
+
+2026-12-10、Windows 11 Pro、Google Chrome 158.0.8127.108、Node.js v26.15.0、PowerShell 5.1、試験用プロファイル（`--user-data-dir` を分けた別インスタンス）で確認。
+
+- `node --test` は127件中125件成功、2件skip（macOS専用のinstallと実行ディレクトリの権限）。SSH（セッション0）から実行した。
+- `cb install` は、`host\run-host.bat`（`@echo off` と、二重引用符で囲んだ `node.exe` と `host.js` の絶対パスの2行、CRLF）、`%USERPROFILE%\.chrome-bridge\com.o2yama.chrome_bridge.json`（`path` は `run-host.bat`）、レジストリのキー（既定値はマニフェストのパス）を作った。
+- 拡張をフォルダから読み込むと、hostが起動して `cb browsers` に1件出た。`browserApp` は `Google Chrome`、`browserPid` は試験用Chromeの本体のpid、`userDataDir` は起動引数の値、`profileName` は空文字（ログインしていないプロファイル）だった。
+- hostの親は `cmd.exe`（`cmd.exe /d /s /c "...run-host.bat" chrome-extension://<ID>/ --parent-window=0`、標準入出力は名前付きパイプ）で、その親が `chrome.exe` だった。
+- `cb reload` のあと、0.3秒後の `cb browsers` は0件、0.6秒後に新しいhostで1件返った。その初回の `cb browsers` は約0.46秒（`hello` がブラウザのプロセスを調べるため）、2回目以降は約0.06秒だった。
+- Chromeのウィンドウをすべて閉じると、約3.5秒後までにhostが終了し、目印 `<pid>.pipe` と名前付きパイプが消えた。
+- hostを強制終了すると目印が残り、次の `cb browsers` が0件を返して目印を消した。3秒後には拡張が新しいhostでつなぎ直していた。
+- 名前付きパイプ `\\.\pipe\chrome-bridge-<pid>` のアクセス権は、実行ユーザー・SYSTEM・Administrators がフルコントロール、Everyone と ANONYMOUS LOGON は読み取りのみだった（Node.jsの既定）。他ユーザーは書き込めないので要求は送れない。他ユーザーを作っての確認はしていない。
+- `cb selftest` は49項目すべて成功、約10.5秒。
+- hostと同じ指定（`detached` `stdio:'ignore'` `windowsHide`）で、コンソールを隠したプロセスから `cb selftest` を起動し、40ms間隔で見えるウィンドウを監視した。新しく出たのはselftestが開くChromeのウィンドウだけで、コンソールのウィンドウは出なかった。ポップアップのボタンそのものは押していない（ツールバーの拡張ボタンは、UI Automationの展開が `E_FAIL` で開けなかった）。
+- 未確認: `npm` 経由の `cb.cmd` での起動、CRLFでチェックアウトしたリポジトリ、パスに日本語を含む場所へ置いた場合の `run-host.bat`、既定のプロファイル（`--user-data-dir` なし）での `profileName`、複数のChromeが同時に接続している状態。
+
+## WindowsのOSドライバ（2026-12-10）
+
+`os/win.ps1` は、PowerShell 5.1 と .NET の `System.Windows.Automation`（UI Automation）、`Add-Type` で宣言する user32 の関数だけで動く。ビルド成果物は持たない。入出力は「ドライバの境界」と同じ。macOSと違う点だけをここに書く。
+
+- ファイルはASCIIだけで書く（PowerShell 5.1はBOMなしのUTF-8を文字化けさせる）。出力の前に `[Console]::OutputEncoding` をUTF-8にする。
+- 対話セッションでしか動かない。SSHなどセッション0から呼ぶと、UI Automationの木が空になる。デスクトップ直下の要素が0件なら `OS_PERMISSION` を返し、`detail.hint` に「ログオン中のデスクトップで実行する」と書く。アクセシビリティの許可に当たる設定は要らない。
+- 役割はControlTypeの名前（`Button` `Edit` `TabItem` `MenuItem` `Document` `Window` など）。`subrole` はClassName。木はControlビューを、TreeWalkerで1件ずつ読む（`--max` で止められるようにするため）。
+- 操作できる相手は、ブラウザのpidと、その直下の子プロセスが持つウィンドウ。フォルダ選択ダイアログは、ブラウザの子プロセス（`--type=utility`）のウィンドウとして出るため。それ以外のpidには触れない。
+- `windows` は、デスクトップ直下でブラウザのpidを持つウィンドウに加え、その直下の `Window`（ClassNameが `#32770` のダイアログ）を、親の直後に別の1件として並べる。メインウィンドウの `tree` では、そのダイアログを子の番号に数えず、中にも入らない（数えると、ダイアログの開閉で全refがずれる）。
+- `area` は、AutomationIdが `RootWebArea` の `Document` の配下なら `web`。ControlTypeが `Document` というだけでは判定しない（アドレスバーのアイコンもDocumentで返る）。
+- `--area web` か `all` で `web` が0件のときは、400ms待って1回だけ走査し直す（最初の走査がChromeのアクセシビリティを有効にする引き金になる）。
+- `actions` は、使えるPatternの名前（`Invoke` `Toggle` `ExpandCollapse` `SelectionItem` `Value`）。Patternを持たずウィンドウハンドルを持つWin32のボタンは `Click`、入力欄は `SetText` を出す。
+- `press` は、Invoke → Toggle → ExpandCollapse（展開）→ SelectionItem（選択）の順に、あるものを使う。どれもなく `Click` があれば `BM_CLICK` を送る。どれもなければ `BAD_ARGS`。
+- `set-value` は、ValuePatternがあれば `SetValue`、なく `SetText` があれば `WM_SETTEXT`。パスワード欄（`IsPassword`）の `value` は出さない。
+- マウスカーソルは動かさず、キー入力も送らない。ただし、Toggle・展開・タブの選択・ダイアログを開くInvokeでは、Chromeが前面に出る。`press` は実行前の前面ウィンドウを覚え、実行後に変わっていたら元へ戻すことを試みる。結果に `foregroundChanged`（戻せなかったらtrue）を足す。macOSでは常にfalse。`press` で開いたダイアログが前面に出るのは止めない。
+- selftest: macOSと同じ ui 系の項目を使う。`ui-no-focus-steal` は、Windowsでは `press` の結果の `foregroundChanged` がfalseであることを確かめる。
+
+### 実機で確認した事実
+
+2026-12-10、Windows 11 Pro、Google Chrome 158.0.8127.108、PowerShell 5.1、試験用プロファイル（`--user-data-dir` を分けた別インスタンス）で、実装前の実験として確認。
+
+- SSH（セッション0）からはUI Automationのデスクトップ直下が0件で、タスクスケジューラ経由でログオン中のデスクトップ上で動かすと見えた。
+- ネイティブ部品もページの中身も、起動フラグなしで読めた。`chrome://extensions` はウィンドウ全体で53要素、走査は20〜45ms。PowerShellの起動込みの1回は0.6〜0.7秒、約3800要素のページで約1.5秒。
+- AutomationIdにHTMLのidがそのまま入る（`devMode` `loadUnpacked` `removeButton` `enableToggle` など）。Shadow DOMの中も見えた。
+- 裏のタブの中身は出ない。最小化中のウィンドウは読めた。
+- `devMode` はTogglePatternで切り替えられ、直後に `loadUnpacked` が木に出た。`loadUnpacked` のInvokeで、約0.5秒後にフォルダ選択ダイアログが出た。
+- フォルダ選択ダイアログは、Chrome本体の子プロセスのウィンドウで、メインウィンドウの最初の子（ClassName `#32770`）として出た。中の入力欄と「フォルダーの選択」「キャンセル」はPatternを1つも持たず、`WM_SETTEXT` で値が入り、`BM_CLICK` でキャンセルできた。値を入れて選択し、拡張が読み込まれるところまでは未確認。
+- Toggle、メニューの展開、タブの選択のあと、前面のウィンドウが試験用Chromeに変わった。マウスカーソルは動かなかった。元の前面へ戻す処理は未検証。
+- `chrome://extensions` は起動引数に渡しても開かなかった（「新しいタブ」になる）。
+- まっさらなプロファイルの初回起動の「新しいタブ」で、ページの中身が約15秒出なかったことが1回あった。原因は未特定。
+- ホストのマニフェストの `path` が `.exe` 以外のとき、Chromeは `%COMSPEC% /d /s /c` 経由で起動する（Chromiumの `launch_context_win.cc`）。hostの親が `cmd.exe` になることは、実機では未確認。
+
+2026-12-10、同じ環境で、実装後に確認。`cb` と検証用のスクリプトは、タスクスケジューラ経由でログオン中のデスクトップ上で動かした。
+
+- `cb selftest` のui系6項目（`ui-windows` `ui-tree` `ui-guard` `ui-press` `ui-set-value` `ui-no-focus-steal`）は成功。ページの入力欄はValuePatternの `SetValue` で値が入り、ページのinputイベントが発火した。
+- 1回の所要時間は、`cb ui windows` が約0.7秒、`tree` が0.8〜1.0秒、`press` が1.3〜2.0秒（前面を戻すときは長いほう）。
+- `cb` だけで拡張をフォルダから読み込めた。`tree --area web --id loadUnpacked` → `press` → `windows` にフォルダ選択ダイアログ（`subrole` が `#32770`、親の直後）が約2.4秒後には出ていた → `tree --id 1152`（入力欄。役割 `Pane`、`actions` は `SetText`）に `set-value` → `tree --id 1`（「フォルダーの選択」。役割 `Pane`、`actions` は `Click`）を `press` → `cb extensions list` に出た。ボタンはダイアログの直下（深さ1）にあった。
+- フォルダ選択の入力欄は、名前が入力中の文字列と同じになる。`set-value` のあとは照合値が変わるので、`tree` を取り直す。
+- Chromeのメニューは、別のウィンドウではなくメインウィンドウの木の中に出た。メニューボタン（`view_1007`、`ExpandCollapse`）→「拡張機能(E)」（`ExpandCollapse`）→「拡張機能を管理」（`Invoke`）で `chrome://extensions` を開けた。ブラウザが前面でなくなるとメニューは閉じた。
+- `chrome://extensions` の左のメニュー（ドロワー）が開いていると、ツールバーの `loadUnpacked` などは木に出なかった。`sectionsExtensions` を押すと閉じて出た。
+- `cb extensions disable` / `enable --user-instructed` は、フォルダから読み込んだ拡張に効いた。`extensions open --details --window` の直後の `tree --area web` は44要素で、トグルは役割 `Button`、`actions` は `Toggle` `Value`、`value` は `On` / `Off` だった。
+- `chrome://extensions` の一覧の「削除」（`removeButton`、`Invoke`）と、詳細ページの「拡張機能を削除」（`remove-extension` とその中のリンク、`Invoke`）は、`press` が成功を返しても確認ダイアログが出ず、拡張も消えなかった。Chromeを前面にした状態でも同じで、3秒待っても、Rawビューにも、画面の画像にもダイアログはなかった。同じページの「詳細」と「戻る」は `press` で動いた。原因は未特定。このため、削除確認ダイアログの見え方は確認できていない。
+- ツールバーの拡張のボタン（`ToolbarActionView`、`ExpandCollapse`）は、展開が `E_FAIL` で失敗した（`OS_FAILED`）。
+- デスクトップ直下には、ブラウザのpidを持つウィンドウでない要素（IMEの `MSCTFIME Composition`、役割 `Pane`）が出たり消えたりした。一覧に入れると番号がずれるので、`windows` はControlTypeが `Window` のものだけを並べる。
+- 前面: ページのボタンへのInvokeでも、数ms後にChromeが前面に出ることがあった（出ないこともあった）。ドライバ自身の `SetForegroundWindow` は失敗した（`AttachThreadInput` を併用しても同じ。2.7秒繰り返しても同じ）。押したあとに新しく起動したプロセスからの `SetForegroundWindow` は成功した。このため `press` は、自分で戻せなかったときだけ、同じドライバを別プロセスで起動して戻す。Invoke・Toggle・タブの選択のあと、`foregroundChanged` はfalseで、前面は実行前のウィンドウ（端末）に戻っていた。
+- `actions` が `ExpandCollapse` だけの要素（メニュー）への `press` は、前面を戻さない（戻すとメニューが閉じる）。`foregroundChanged` はtrueになる。ダイアログを開いた `press` も、ダイアログを前面に残してtrueを返した。
+- `press` が失敗したとき（上の `E_FAIL`）も、前面を戻すようにした。直す前は、試験用Chromeが前面に残った。
+- 最小化中のウィンドウは、`press` がページに届いても表示もアクセシビリティの木も更新されなかった。最小化を解く（前面には出さない）と更新された。
+- 他のウィンドウに完全に隠れた状態で `cb nav --reload` した詳細ページは、45秒待っても `web` が0件で、画像でも白紙だった。一覧ページから「詳細」を押して同じページへ移ったときは読めた。原因は未特定。
+- 未確認: 「拡張機能を追加」などChromeが出すネイティブの確認ダイアログの見え方、ウェブストアのページ、シークレットウィンドウ、複数モニター、本人のアプリが全画面のとき、前面を戻すまでの間（約1秒）に本人が打ったキーがどこへ届くか。
+
+## 拡張機能の削除（2026-12-10）
+
+`chrome://extensions` の「削除」をアクセシビリティのactionで押したとき、macOSでは確認ダイアログが出たが、Windowsでは出なかった。また一覧ページでは、削除ボタンのidと名前が全拡張で同じになり、押す相手を取り違えるおそれがある。そこで、OSによらず同じ手順になるよう、拡張の中から `management.uninstall` を呼び、必要なユーザー操作はCDPの実入力で作る。Chromeの確認ダイアログは必ず出るので、最後の承認だけをOS側の操作で押す。
+
+```
+cb extensions uninstall -b <sel> --id ID --user-instructed
+```
+
+- 拡張cmd `extensions` の `action:"uninstall"`。`userInstructed === true` が必須（なければ `INPUT_BLOCKED`）。自分自身は `BAD_ARGS`、存在しないidは `NO_SUCH_EXTENSION`、`mayDisable` がfalseなら `EXTENSION_LOCKED`。判定の順は `enable` / `disable` と同じ。
+- 手順: 拡張のページ `uninstall.html?id=<ID>` を専用ウィンドウ（`window:true` と同じ作り。前面に出さない）で開く。そのタブにデバッガを一時接続し、ページのボタンの中心へ `Input.dispatchMouseEvent` を送る。ページはクリックの中で `chrome.management.uninstall(id, {showConfirmDialog:true})` を呼ぶ。
+- 結果は `{id,name,tabId,windowId,pending:true}`。確認ダイアログが出た時点で返し、承認は待たない。ページは `management.uninstall` の完了（承認・キャンセル・失敗のどれでも）で自分のウィンドウを閉じる。60秒たっても完了しなければ閉じる。
+- 呼び出し側は、`cb ui windows` で確認ダイアログを探し、`cb ui tree` で中身を読み、本人が頼んだ削除であることを確かめてから `cb ui press --user-approved` で承認する。結果は `cb extensions list` で確かめる。
+- クリックが届かず `management.uninstall` が呼ばれなかった場合（5秒待つ）は、ウィンドウを閉じて `DEBUGGER_FAILED` を返す。
+- `uninstall.html` は外部リソースを読み込まない。URLのidが32文字のa〜pでなければ何もしない。ボタンはCDPの実入力（`isTrusted`）でしか反応しない。
+- selftest: `extensions-uninstall-guard`（フラグなしで `INPUT_BLOCKED`、自分自身で `BAD_ARGS`）。実際の削除はselftestに入れない。
+
+### 実機で確認した事実
+
+2026-12-10、macOS 27.2.1、Google Chrome 158.0.8127.108、接続中の1プロファイル（通常ウィンドウ2、うち1つは最小化）で確認。対象は、この確認のためにウェブストアから入れた拡張1つ（`installType` は normal）。
+
+- `node --test` は131件中126件成功、5件skip（Windows専用）。`cb reload` 後の `cb selftest` は50項目すべて成功（`extensions-uninstall-guard` を含む）。
+- 拡張自身のページ `chrome-extension://<自分のID>/uninstall.html?id=<ID>` に、デバッガを接続できた。専用ウィンドウ（前面に出していない）のボタンへの `Input.dispatchMouseEvent` はページに届き、`management.uninstall` はユーザー操作として受け付けられて、確認ダイアログが出た。
+- `cb extensions uninstall --id <ID> --user-instructed` は約0.5秒で `{id,name,tabId,windowId,pending:true}` を返した。
+- 確認ダイアログは、`cb ui windows` の先頭に、役割 `AXWindow`・サブロール `AXUnknown`・タイトル「「<拡張名>」を削除しますか？」の別ウィンドウとして並んだ（シートではない）。専用ウィンドウ（タイトル「Chrome Bridge - 拡張機能の削除」）は別の1件として残っていた。
+- ダイアログの `tree` は14要素。見出し（`AXHeading`）、「「Chrome Bridge」によってこの拡張機能が削除されます。」（`AXStaticText` の `value`）、チェックボックス「「<拡張名>」の不正行為を報告する」（`AXCheckBox`、`value` は `0`、`AXPress`）、「キャンセル」（ref `0.0.0.1.1.1:AXButton:…`）と「削除」（ref `0.0.0.1.1.2:AXButton:…`）。ボタンは `AXButton` で `AXPress` があり、idは空文字（文言でしか探せない）。
+- 「キャンセル」の `press` で、ダイアログと専用ウィンドウが1.5秒後までに閉じ、拡張は残った。
+- 「削除」の `press` で、3秒後までにダイアログと専用ウィンドウが閉じ、`cb extensions list` から消えた。一覧は確認前と同じ16件に戻った。チェックボックスは触っていない。削除後に新しいタブは開かなかった。
+- 同じ日に、`chrome://extensions` の一覧の `removeButton` を `cb ui press` で押す経路も試し、macOSでは確認ダイアログが出た（詳細は「OS側の操作」の節）。この節の冒頭の「押しても動かない」は、Windowsでの事実。
+- ダイアログが出ている間、最前面のアプリはChromeだった。`removeButton` の確認で先にChromeが前面に出ていたので、`cb extensions uninstall` が前面を変えるかどうかは切り分けられていない。
+- 未確認: Windows、フォルダから読み込んだ拡張（`installType` が development）の削除、クリックが届かない場合の `DEBUGGER_FAILED`（node:test の模擬APIで確認）、60秒放置したときに専用ウィンドウが閉じること、`mayDisable:false` の拡張、チェックボックスを入れた削除、シークレットウィンドウ、Chrome以外のブラウザ。

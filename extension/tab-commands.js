@@ -73,6 +73,11 @@ async function openTab(args) {
   requireBooleanIfPresent(args, "background");
   requireBooleanIfPresent(args, "front");
   requireBooleanIfPresent(args, "new");
+  requireBooleanIfPresent(args, "window");
+  if (args.window === true) {
+    if (args.front === true || args.new === true || args.tabId !== undefined) badArgs("windowはfront / tabId / newと併用できません");
+    return { ...(await createOwnedWindow(args.url)), reused: false };
+  }
   if (args.tabId !== undefined) {
     const tabId = requireTabId(args);
     await getTab(tabId);
@@ -85,10 +90,14 @@ async function openTab(args) {
       return { tabId: tab.id, url: tab.url || "", title: tab.title || "", reused: true };
     }
   }
+  return { ...(await createOwnedTab(args.url, args.front === true)), reused: false };
+}
+
+async function createOwnedTab(url, front) {
   const window = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-  const tab = await chrome.tabs.create({ windowId: window.id, url: args.url, active: args.front === true });
+  const tab = await chrome.tabs.create({ windowId: window.id, url, active: front });
   ownedTabs.add(tab.id);
-  requestedUrls.set(tab.id, args.url);
+  requestedUrls.set(tab.id, url);
   const grouped = groupQueue.catch(() => {}).then(async () => {
     const groups = await chrome.tabGroups.query({ windowId: window.id, title: "Bridge" });
     const existing = groups[0];
@@ -105,7 +114,14 @@ async function openTab(args) {
     forgetOwnedTab(tab.id);
     throw error;
   }
-  return { ...(await waitForTab(tab.id)), reused: false };
+  return waitForTab(tab.id);
+}
+
+async function createOwnedWindow(url) {
+  const window = await chrome.windows.create({ url, focused: false });
+  const tab = window.tabs[0];
+  ownedTabs.add(tab.id);
+  return { ...(await waitForTab(tab.id)), windowId: window.id };
 }
 
 async function navigateTab(args) {

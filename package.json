@@ -10,6 +10,7 @@
   "files": [
     "bin/",
     "host/host.js",
+    "os/",
     "extension/",
     "skills/",
     "test/fixtures/",

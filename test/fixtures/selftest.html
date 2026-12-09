@@ -25,6 +25,8 @@
   <label for="real-input">実入力</label>
   <input id="real-input" aria-label="実入力">
   <button id="outside" type="button">form外ボタン</button>
+  <button id="ui-press" type="button">OS操作ボタン</button>
+  <input id="ui-input" aria-label="OS操作入力">
   <div id="hover-target" role="button" tabindex="0">ホバー対象</div>
   <div id="hover-result">ホバー表示</div>
   <script>
@@ -50,6 +52,16 @@
     document.querySelector('#real-input').addEventListener('input', (event) => {
       document.body.dataset.realValue = event.target.value;
     });
+    document.querySelector('#ui-press').addEventListener('click', () => {
+      document.body.dataset.uiPressed = 'true';
+    });
+    for (const type of ['input', 'change']) {
+      document.querySelector('#ui-input').addEventListener(type, (event) => {
+        document.body.dataset.uiValue = event.target.value;
+      });
+    }
+    const uiToken = new URLSearchParams(location.search).get('ui');
+    if (uiToken) document.title = `chrome-bridge ui ${uiToken}`;
     document.querySelector('form').addEventListener('submit', () => {
       document.body.dataset.submitted = 'true';
     });

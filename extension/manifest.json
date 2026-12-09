@@ -13,7 +13,8 @@
     "alarms",
     "storage",
     "nativeMessaging",
-    "debugger"
+    "debugger",
+    "management"
   ],
   "host_permissions": [
     "<all_urls>"

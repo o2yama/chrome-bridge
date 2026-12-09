@@ -4,12 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
 
-const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(__dirname, '..');
-const cliPath = path.join(projectRoot, 'bin/cb');
+const { listenAsHost, execCli } = require('./fixtures/support.js.txt');
 
 test('selftest keeps old items and reports unsupported panel items as failures', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-bridge-selftest-'));
@@ -92,21 +89,24 @@ test('selftest keeps old items and reports unsupported panel items as failures',
       }
     });
   });
-  await new Promise((resolve, reject) => server.listen(path.join(runDir, '808.sock'), resolve).once('error', reject));
+  await listenAsHost(server, runDir, '808');
   t.after(() => {
     server.close();
     fs.rmSync(temp, { recursive: true, force: true });
   });
 
-  const result = await execFileAsync(cliPath, ['selftest', '-b', 'abababab'], {
+  const result = await execCli(['selftest', '-b', 'abababab'], {
     cwd: projectRoot,
-    env: { ...process.env, CHROME_BRIDGE_HOME: bridgeHome },
+    env: { ...process.env, CHROME_BRIDGE_HOME: bridgeHome, CHROME_BRIDGE_OS: 'linux' },
   }).catch(error => error);
   assert.equal(result.code, 1);
   const lines = result.stdout.trim().split('\n').filter(line => /^[a-z][a-z-]+\t(?:ok|NG)/.test(line));
-  assert.equal(lines.length, 40);
+  assert.equal(lines.length, 44);
   assert.ok(lines.slice(0, 19).every((line) => line.endsWith('\tok')));
   assert.equal(lines.at(-1), 'no-focus-steal\tok');
+  const skipped = result.stdout.split('\n').filter((line) => /^ui-[a-z-]+\tskip\tOS_UNSUPPORTED: /.test(line)).map((line) => line.split('\t')[0]);
+  assert.deepEqual(skipped, ['ui-windows', 'ui-tree', 'ui-guard', 'ui-press', 'ui-set-value', 'ui-no-focus-steal']);
+  assert.ok(!reported.failures.some((name) => name.startsWith('ui-')));
   assert.equal(reported.ok, false);
   assert.ok(reported.failures.includes('application-guards'));
   assert.ok(reported.failures.includes('trace-export'));

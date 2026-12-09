@@ -6,8 +6,8 @@
 
 ## 対応環境
 
-- macOS
-- Google Chrome と Arc
+- macOS（Google Chrome と Arc）
+- Windows（Google Chrome のみ）
 - Node.js 18 以上（依存パッケージなし）
 
 ## インストール
@@ -30,6 +30,14 @@
 6. `cb browsers` に行が出れば完了。
 
 手順3〜5はプロファイルごとに行います。`cb install` は、インストール先の `host/` に起動スクリプトを書き、Chrome と Arc のうち存在するものの `NativeMessagingHosts` にマニフェストを置きます。
+
+### Windows
+
+手順は同じです。`cb` が見つからないときは、`node <インストール先>\bin\cb install` のように `node` から呼びます。`cb install` は次の3つを行います。
+
+- `host\run-host.bat` を書く。
+- マニフェストを `%USERPROFILE%\.chrome-bridge\com.o2yama.chrome_bridge.json` に置く。
+- レジストリ `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.o2yama.chrome_bridge` の既定値に、そのマニフェストのパスを書く。
 
 ## 基本の使い方
 
@@ -66,6 +74,16 @@ Applicationの保存データ、Sources、Security、Elementsの詳細、Perform
 
 Security等で得られない情報は `null` です。
 
+拡張機能の管理と、拡張機能から触れない画面の操作もできます。
+
+| コマンド | 対象 |
+|---|---|
+| `extensions` | 入っている拡張機能の一覧・詳細、有効化・無効化、削除の確認ダイアログを出す、詳細ページ・設定ページ・拡張内のページを開く |
+| `ui windows` / `ui tree` | ブラウザのウィンドウと、その中の要素（役割・名前・値）をOSのアクセシビリティAPIで読む |
+| `ui press` / `ui set-value` | OSのアクセシビリティAPIでボタンを押す、値を入れる |
+
+`ui` は、`chrome://`、Chromeウェブストア、他の拡張機能のページ、ネイティブダイアログなど、ほかのコマンドで読めない画面のためのものです。`cb open <url> --window` か `cb extensions open ... --window` で専用ウィンドウに開いてから使います。要素は `cb ui tree --id <HTMLのid>` で探せます。macOSでは、`cb` を実行する端末アプリにアクセシビリティの許可が要ります。Windowsでは許可は要りませんが、ログオン中のデスクトップで実行する必要があり（SSH越しでは動きません）、`ui press` がブラウザを一度前面に出すことがあります。`cb extensions uninstall --id ID --user-instructed` は、拡張機能の削除の確認ダイアログを出すところまでを行います。承認は、`cb ui windows` と `cb ui tree` でダイアログの中身を確かめてから `cb ui press` で押します。拡張機能の有効化・無効化・削除には `--user-instructed`、`ui press` には `--user-approved`、`ui set-value` には `--user-instructed` が必要です。
+
 保存データの変更・削除・登録解除・update・クリアには `--user-instructed` が必要です。Cookie値は既定で伏せ、Storage / IndexedDB / Cacheは秘密キー名やJWTの値を伏せます。`--reveal` で解除できます（network一覧・detailにも対応）。詳しい許可範囲と使用例は [スキル](skills/chrome-bridge/SKILL.md) を参照してください。
 
 全コマンドは `cb --help`、個別の使い方は `cb <コマンド> --help` で見られます。仕様は [docs/spec.md](docs/spec.md) にあります。
@@ -100,6 +118,12 @@ Node.js の場所が変わったとき（バージョン管理ツールで切り
    - `~/Library/Application Support/Arc/User Data/NativeMessagingHosts/com.o2yama.chrome_bridge.json`
 3. `npm rm -g chrome-bridge`
 4. ソケットと失敗記録の置き場 `~/.chrome-bridge` を削除する。
+
+Windowsでは、手順2の代わりにレジストリのキーを消します（マニフェストは手順4のフォルダの中にあります）。
+
+```
+reg delete HKCU\Software\Google\Chrome\NativeMessagingHosts\com.o2yama.chrome_bridge /f
+```
 
 ## 権限と注意
 

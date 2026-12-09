@@ -1,0 +1,6 @@
+{
+  "manifest_version": 3,
+  "name": "Chrome Bridge Dummy",
+  "version": "0.0.1",
+  "description": "chrome-bridge install and uninstall check. Safe to remove."
+}

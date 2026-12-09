@@ -6,7 +6,10 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 
+const { endpoint } = require('../host/host.js');
+
 const projectRoot = path.resolve(__dirname, '..');
+const windows = process.platform === 'win32';
 
 function waitFor(check, timeoutMs = 2_000) {
   const started = Date.now();
@@ -65,7 +68,7 @@ function lineReader(socket) {
   return () => messages.length ? Promise.resolve(messages.shift()) : new Promise((resolve) => waiters.push(resolve));
 }
 
-test('host relays requests, enriches hello, times out, and removes its socket on EOF', async (t) => {
+test('host relays requests, enriches hello, times out, and removes its endpoint on EOF', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-bridge-host-'));
   const bridgeHome = path.join(temp, 'bridge');
   const child = spawn(process.execPath, [path.join(projectRoot, 'host/host.js')], {
@@ -78,12 +81,14 @@ test('host relays requests, enriches hello, times out, and removes its socket on
     fs.rmSync(temp, { recursive: true, force: true });
   });
 
-  const socketPath = path.join(bridgeHome, 'run', `${child.pid}.sock`);
-  await waitFor(() => fs.existsSync(socketPath));
-  assert.equal(fs.statSync(path.dirname(socketPath)).mode & 0o777, 0o700);
-  await waitFor(() => (fs.statSync(socketPath).mode & 0o777) === 0o600);
+  const target = endpoint(process.platform, path.join(bridgeHome, 'run'), child.pid);
+  await waitFor(() => fs.existsSync(target.marker));
+  if (!windows) {
+    assert.equal(fs.statSync(path.dirname(target.marker)).mode & 0o777, 0o700);
+    await waitFor(() => (fs.statSync(target.marker).mode & 0o777) === 0o600);
+  }
 
-  const socket = net.createConnection(socketPath);
+  const socket = net.createConnection(target.address);
   await new Promise((resolve, reject) => socket.once('connect', resolve).once('error', reject));
   const nextCliMessage = lineReader(socket);
   const nextNativeMessage = nativeReader(child.stdout);
@@ -100,6 +105,7 @@ test('host relays requests, enriches hello, times out, and removes its socket on
   assert.equal(helloResponse.ok, true);
   assert.equal(helloResponse.result.instanceId, 'instance-a');
   assert.equal(helloResponse.result.hostPid, child.pid);
+  assert.equal(helloResponse.result.browserPid, process.pid);
   assert.equal(typeof helloResponse.result.browserApp, 'string');
   assert.notEqual(helloResponse.result.browserApp, 'wrong');
 
@@ -127,10 +133,10 @@ test('host relays requests, enriches hello, times out, and removes its socket on
   const exited = new Promise((resolve) => child.once('exit', resolve));
   child.stdin.end();
   await exited;
-  assert.equal(fs.existsSync(socketPath), false);
+  assert.equal(fs.existsSync(target.marker), false);
 });
 
-test('host socket is closed to other users even before the post-listen chmod', async (t) => {
+test('host socket is closed to other users even before the post-listen chmod', { skip: windows && '権限の700/600はmacOSだけに適用する' }, async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-bridge-host-perm-'));
   const bridgeHome = path.join(temp, 'bridge');
   const runDir = path.join(bridgeHome, 'run');
@@ -162,7 +168,7 @@ test('host starts detached selftest for selftestRequested events', async (t) => 
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-bridge-host-event-'));
   const bridgeHome = path.join(temp, 'bridge');
   const capturePath = path.join(temp, 'selftest-args.json');
-  const helperPath = path.join(temp, 'capture-selftest');
+  const helperPath = path.join(temp, 'capture-selftest.js');
   fs.writeFileSync(helperPath, `#!/usr/bin/env node
 require('node:fs').writeFileSync(process.env.SELFTEST_CAPTURE, JSON.stringify(process.argv.slice(2)));
 `);
@@ -182,7 +188,7 @@ require('node:fs').writeFileSync(process.env.SELFTEST_CAPTURE, JSON.stringify(pr
     fs.rmSync(temp, { recursive: true, force: true });
   });
 
-  await waitFor(() => fs.existsSync(path.join(bridgeHome, 'run', `${child.pid}.sock`)));
+  await waitFor(() => fs.existsSync(endpoint(process.platform, path.join(bridgeHome, 'run'), child.pid).marker));
   writeNative(child.stdin, { event: 'ignored', instanceId: 'wrong' });
   writeNative(child.stdin, { event: 'selftestRequested', instanceId: 'instance-v2' });
   await waitFor(() => {

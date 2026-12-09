@@ -6,23 +6,78 @@ const { execFileSync, spawn } = require('node:child_process');
 
 const bridgeHome = process.env.CHROME_BRIDGE_HOME || path.join(os.homedir(), '.chrome-bridge');
 const runDir = path.join(bridgeHome, 'run');
-const socketPath = path.join(runDir, `${process.pid}.sock`);
 const timeoutMs = Number(process.env.CHROME_BRIDGE_TIMEOUT_MS) || 30_000;
 const clients = new Set();
 const pending = new Map();
 let nativeBuffer = Buffer.alloc(0);
 let shuttingDown = false;
+let server;
+let listening;
+let knownBrowser;
 
-function browserApp() {
-  try {
-    const command = execFileSync('/bin/ps', ['-p', String(process.ppid), '-o', 'command='], {
-      encoding: 'utf8',
-    }).trim();
+// cbとhostが待ち受けを見つけるための値。markerは実行ディレクトリに置くファイル、addressは接続先。
+function endpoint(osName, directory, id) {
+  if (osName === 'win32') {
+    return { marker: path.win32.join(directory, `${id}.pipe`), address: `\\\\.\\pipe\\chrome-bridge-${id}` };
+  }
+  const socket = path.posix.join(directory, `${id}.sock`);
+  return { marker: socket, address: socket };
+}
+
+function markerExtension(osName) {
+  return osName === 'win32' ? '.pipe' : '.sock';
+}
+
+// Windowsはシバン行でスクリプトを起動できないので、差し替え用の .js はnodeに渡す。
+function scriptCommand(osName, file) {
+  return osName === 'win32' && /\.js$/i.test(file) ? [process.execPath, file] : [file];
+}
+
+function browserQuery(osName, parentPid) {
+  if (osName !== 'win32') return { file: '/bin/ps', args: ['-p', String(parentPid), '-o', 'command='] };
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    '$all = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine',
+    '$chain = @()',
+    `$id = ${Number(parentPid)}`,
+    'for ($i = 0; $i -lt 2; $i++) {',
+    '  $p = $all | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1',
+    '  if (-not $p) { break }',
+    '  $chain += @{ pid = [int]$p.ProcessId; name = [string]$p.Name; commandLine = [string]$p.CommandLine }',
+    '  $id = $p.ParentProcessId',
+    '}',
+    'ConvertTo-Json -InputObject $chain -Compress',
+  ].join('\n');
+  // 引用符や改行をコマンドラインの解釈に巻き込まないよう、UTF-16LEのbase64で渡す。
+  return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')] };
+}
+
+function parseBrowser(osName, parentPid, output) {
+  if (osName !== 'win32') {
+    const command = output.trim();
     const app = command.match(/\/([^/]+)\.app(?:\/|$)/);
-    if (app) return app[1];
-    return path.basename(command.split(/\s+/)[0] || 'Unknown');
+    return { browserApp: app ? app[1] : path.basename(command.split(/\s+/)[0] || 'Unknown'), browserPid: parentPid };
+  }
+  const chain = [].concat(JSON.parse(output.trim() || '[]'));
+  const browser = /^cmd\.exe$/i.test(chain[0]?.name || '') ? chain[1] : chain[0];
+  if (!browser) return { browserApp: 'Unknown' };
+  const name = browser.name.replace(/\.exe$/i, '');
+  const result = { browserApp: name.toLowerCase() === 'chrome' ? 'Google Chrome' : name, browserPid: browser.pid };
+  const dir = /"--user-data-dir=([^"]*)"|--user-data-dir=(?:"([^"]*)"|(\S+))/.exec(browser.commandLine || '');
+  if (dir) result.userDataDir = dir[1] ?? dir[2] ?? dir[3];
+  return result;
+}
+
+function browserProcess() {
+  if (knownBrowser) return knownBrowser;
+  try {
+    const query = browserQuery(process.platform, process.ppid);
+    const output = execFileSync(query.file, query.args, { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+    knownBrowser = parseBrowser(process.platform, process.ppid, output);
+    return knownBrowser;
   } catch {
-    return 'Unknown';
+    return { browserApp: 'Unknown', browserPid: process.platform === 'win32' ? undefined : process.ppid };
   }
 }
 
@@ -87,15 +142,14 @@ function acceptClient(socket) {
 
 function startSelftest(instanceId) {
   const override = process.env.CHROME_BRIDGE_SELFTEST_COMMAND;
-  const command = override || process.execPath;
-  const cbPath = path.resolve(__dirname, '../bin/cb');
-  const args = override
-    ? ['selftest', '-b', instanceId]
-    : [cbPath, 'selftest', '-b', instanceId];
-  const child = spawn(command, args, {
+  const [command, ...leading] = override
+    ? scriptCommand(process.platform, override)
+    : [process.execPath, path.resolve(__dirname, '../bin/cb')];
+  const child = spawn(command, [...leading, 'selftest', '-b', instanceId], {
     detached: true,
     stdio: 'ignore',
     env: process.env,
+    windowsHide: true,
   });
   child.on('error', (error) => {
     process.stderr.write(`selftestを起動できません: ${error.message}\n`);
@@ -118,7 +172,7 @@ function handleNativeMessage(message) {
     message.result = {
       ...message.result,
       hostPid: process.pid,
-      browserApp: browserApp(),
+      ...browserProcess(),
     };
   }
   writeLine(entry.socket, message);
@@ -139,11 +193,11 @@ function consumeNative(chunk) {
   }
 }
 
-function removeSocket() {
+function removeMarker() {
   try {
-    fs.unlinkSync(socketPath);
+    fs.unlinkSync(listening.marker);
   } catch (error) {
-    if (error.code !== 'ENOENT') process.stderr.write(`ソケットを削除できません: ${error.message}\n`);
+    if (error.code !== 'ENOENT') process.stderr.write(`待ち受けの目印を削除できません: ${error.message}\n`);
   }
 }
 
@@ -154,31 +208,47 @@ function shutdown() {
   pending.clear();
   for (const socket of clients) socket.destroy();
   server.close(() => {
-    removeSocket();
+    removeMarker();
     process.exit(0);
   });
-  removeSocket();
+  removeMarker();
 }
 
-fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
-fs.chmodSync(runDir, 0o700);
-removeSocket();
-const server = net.createServer(acceptClient);
-server.on('error', (error) => {
-  process.stderr.write(`${error.message}\n`);
-  removeSocket();
-  process.exit(1);
-});
-// 作成後のchmodだけでは、作成からchmodまでの間ソケットが既定権限で見える。
-const previousUmask = process.umask(0o077);
-try {
-  server.listen(socketPath, () => fs.chmodSync(socketPath, 0o600));
-} finally {
-  process.umask(previousUmask);
+function listen() {
+  if (process.platform === 'win32') {
+    fs.mkdirSync(runDir, { recursive: true });
+    removeMarker();
+    server.listen(listening.address, () => fs.writeFileSync(listening.marker, ''));
+    return;
+  }
+  fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(runDir, 0o700);
+  removeMarker();
+  // 作成後のchmodだけでは、作成からchmodまでの間ソケットが既定権限で見える。
+  const previousUmask = process.umask(0o077);
+  try {
+    server.listen(listening.address, () => fs.chmodSync(listening.marker, 0o600));
+  } finally {
+    process.umask(previousUmask);
+  }
 }
 
-process.stdin.on('data', consumeNative);
-process.stdin.on('end', shutdown);
-process.stdin.on('error', shutdown);
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+function start() {
+  listening = endpoint(process.platform, runDir, process.pid);
+  server = net.createServer(acceptClient);
+  server.on('error', (error) => {
+    process.stderr.write(`${error.message}\n`);
+    removeMarker();
+    process.exit(1);
+  });
+  listen();
+  process.stdin.on('data', consumeNative);
+  process.stdin.on('end', shutdown);
+  process.stdin.on('error', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+if (require.main === module) start();
+
+module.exports = { endpoint, markerExtension, scriptCommand, browserQuery, parseBrowser };

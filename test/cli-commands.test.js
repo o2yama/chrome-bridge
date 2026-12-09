@@ -4,12 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
-const { execFile, spawn } = require('node:child_process');
-const { promisify } = require('node:util');
+const { spawn } = require('node:child_process');
 
-const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(projectRoot, 'bin/cb');
+const { hostEndpoint, listenAsHost, execCli } = require('./fixtures/support.js.txt');
 
 function waitFor(check, timeoutMs = 2_000) {
   const started = Date.now();
@@ -39,13 +38,13 @@ async function startFakeHost(socketPath, hello, onRequest = () => null) {
       }
     });
   });
-  await new Promise((resolve, reject) => server.listen(socketPath, resolve).once('error', reject));
+  await listenAsHost(server, path.dirname(socketPath), path.basename(socketPath, '.sock'));
   return server;
 }
 
 async function runCli(args, bridgeHome, extraEnv = {}) {
   try {
-    const result = await execFileAsync(cliPath, args, {
+    const result = await execCli(args, {
       cwd: projectRoot,
       env: { ...process.env, CHROME_BRIDGE_HOME: bridgeHome, ...extraEnv },
     });
@@ -111,15 +110,16 @@ test('CLI removes stale sockets while listing browsers', async (t) => {
   const bridgeHome = path.join(temp, 'bridge');
   const runDir = path.join(bridgeHome, 'run');
   fs.mkdirSync(runDir, { recursive: true });
-  const stalePath = path.join(runDir, '999.sock');
-  const stale = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(stalePath)})`]);
-  t.after(() => {
-    if (stale.exitCode === null) stale.kill('SIGKILL');
-    fs.rmSync(temp, { recursive: true, force: true });
-  });
-  await waitFor(() => fs.existsSync(stalePath));
-  stale.kill('SIGKILL');
-  await new Promise((resolve) => stale.once('exit', resolve));
+  const stalePath = hostEndpoint(runDir, '999').marker;
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  if (process.platform === 'win32') fs.writeFileSync(stalePath, '');
+  else {
+    const stale = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(stalePath)})`]);
+    t.after(() => { if (stale.exitCode === null) stale.kill('SIGKILL'); });
+    await waitFor(() => fs.existsSync(stalePath));
+    stale.kill('SIGKILL');
+    await new Promise((resolve) => stale.once('exit', resolve));
+  }
   assert.equal(fs.existsSync(stalePath), true);
 
   const result = await runCli(['browsers', '--json'], bridgeHome);
@@ -207,7 +207,7 @@ test('screenshot decodes the returned data URL into --out', async (t) => {
   assert.deepEqual(fs.readFileSync(out), png);
 });
 
-test('install fails clearly without EXTENSION_ID and is idempotent with an ID', async (t) => {
+test('install fails clearly without EXTENSION_ID and is idempotent with an ID', { skip: process.platform === 'win32' && 'macOSの登録先を確かめるテスト。Windowsの登録は windows.test.js' }, async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-bridge-install-'));
   const copyRoot = path.join(temp, 'project');
   fs.mkdirSync(path.join(copyRoot, 'bin'), { recursive: true });
@@ -224,7 +224,7 @@ test('install fails clearly without EXTENSION_ID and is idempotent with an ID', 
   const copiedCli = path.join(copyRoot, 'bin/cb');
   const runCopied = async () => {
     try {
-      const value = await execFileAsync(copiedCli, ['install'], { env: { ...process.env, HOME: home } });
+      const value = await execCli(['install'], { env: { ...process.env, HOME: home } }, copiedCli);
       return { code: 0, ...value };
     } catch (error) {
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };

@@ -1,5 +1,6 @@
 tmp/
 host/run-host.sh
+host/run-host.bat
 node_modules/
 .DS_Store
 *.tgz

@@ -30,7 +30,101 @@ function assert(value, message) {
   if (!value) throw new Error(message);
 }
 
-async function runSelftest({ entry, request, output = process.stdout }) {
+const uiItems = ['ui-windows', 'ui-tree', 'ui-guard', 'ui-press', 'ui-set-value', 'ui-no-focus-steal'];
+
+async function runUiSelftest({ call, ui, check, url, output }) {
+  const first = await ui({ op: 'windows' });
+  if (!first.ok && ['OS_PERMISSION', 'OS_UNSUPPORTED'].includes(first.error.code)) {
+    for (const name of uiItems) output.write(`${name}\tskip\t${first.error.code}: ${first.error.message}\n`);
+    return;
+  }
+  const driver = async (args) => {
+    const response = await ui(args);
+    if (!response.ok) {
+      const error = new Error(`${response.error.code}: ${response.error.message}`);
+      error.remote = response.error;
+      throw error;
+    }
+    return response.result;
+  };
+  // 最前面かどうかは、拡張から見たフォーカス中のウィンドウと、OSから見たブラウザのメインウィンドウの両方で比べる。
+  const front = async () => JSON.stringify({
+    focusedWindows: [...new Set((await call('tabs')).tabs.filter((tab) => tab.windowFocused).map((tab) => tab.windowId))].sort(),
+    mainWindows: (await driver({ op: 'windows' })).windows.filter((item) => item.focused).map((item) => item.title),
+  });
+  const token = String(Date.now());
+  let opened;
+  let window;
+  let before;
+  let pressed;
+  // 役割の名前はOSで違うので、どのOSでも同じになるHTMLのidで探す。
+  const tree = (id) => driver({ op: 'tree', window, area: 'web', role: '', name: '', id, max: 300 });
+  const find = async (id, name) => {
+    const found = (await tree(id)).elements.find((item) => item.id === id && item.name === name);
+    assert(found, `OS側の木に「${name}」が見つかりません`);
+    return found;
+  };
+  const uiState = async () => JSON.parse((await call('read', { tabId: opened.tabId, selector: '#state' })).text);
+  try {
+    await check('ui-windows', async () => {
+      if (!first.ok) await driver({ op: 'windows' });
+      assert(first.result.total >= 1, 'ウィンドウが1件もありません');
+    });
+    await check('ui-tree', async () => {
+      before = await front();
+      opened = await call('open', { url: `${url}?ui=${token}`, window: true });
+      assert(Number.isInteger(opened.windowId), 'windowIdが返りません');
+      // 開いた直後はページの中身がまだ木に出ていないことがあるので、出るまで待つ。
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        const windows = (await driver({ op: 'windows' })).windows;
+        window = windows.find((item) => item.title.includes(`chrome-bridge ui ${token}`))?.index;
+        if (window !== undefined) {
+          const found = (await tree('ui-press')).elements.find((item) => item.name === 'OS操作ボタン' && item.area === 'web');
+          if (found) {
+            assert(/^\d+(\.\d+)*:[^\s:]+:[0-9a-f]{4}$/.test(found.ref), `refの形が違います: ${found.ref}`);
+            return;
+          }
+        }
+        assert(Date.now() < deadline, window === undefined ? '専用ウィンドウがOS側の一覧に出ません' : 'ページのボタンがOS側の木に出ません');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    });
+    await check('ui-guard', async () => {
+      const button = await find('ui-press', 'OS操作ボタン');
+      const input = await find('ui-input', 'OS操作入力');
+      const blocked = await ui({ op: 'press', window, ref: button.ref });
+      assert(!blocked.ok && blocked.error.code === 'NEEDS_CONFIRMATION', 'フラグなしのpressが拒否されません');
+      const set = await ui({ op: 'setValue', window, ref: input.ref, text: 'blocked' });
+      assert(!set.ok && set.error.code === 'INPUT_BLOCKED', 'フラグなしのset-valueが拒否されません');
+      const state = await uiState();
+      assert(state.uiPressed === undefined && state.uiValue === undefined, '拒否した操作がページに届いています');
+    });
+    await check('ui-press', async () => {
+      const button = await find('ui-press', 'OS操作ボタン');
+      pressed = await driver({ op: 'press', window, ref: button.ref, userApproved: true });
+      assert(pressed.pressed?.ref === button.ref, 'pressの結果が違います');
+      assert((await uiState()).uiPressed === 'true', 'ボタンが押されていません');
+    });
+    await check('ui-set-value', async () => {
+      const input = await find('ui-input', 'OS操作入力');
+      await driver({ op: 'setValue', window, ref: input.ref, text: 'bridge-ui', userInstructed: true });
+      assert((await find('ui-input', 'OS操作入力')).value === 'bridge-ui', 'OS側から見た入力欄の値が変わっていません');
+      assert((await uiState()).uiValue === 'bridge-ui', '入力欄に値が入っていません');
+    });
+    await check('ui-no-focus-steal', async () => {
+      assert(before !== undefined, '開く前の状態を記録できていません');
+      assert(pressed?.foregroundChanged === false, 'pressのあと前面のウィンドウを元へ戻せていません');
+      // Windowsのpressはブラウザを一度前面に出してから戻すので、ブラウザの中のフォーカスは前後で変わる。
+      if ((process.env.CHROME_BRIDGE_OS || process.platform) === 'win32') return;
+      assert(await front() === before, '最前面のウィンドウが変わりました');
+    });
+  } finally {
+    if (opened) await call('close', { tabId: opened.tabId }).catch(() => {});
+  }
+}
+
+async function runSelftest({ entry, request, ui, output = process.stdout }) {
   const fixture = fs.readFileSync(path.resolve(__dirname, '../test/fixtures/selftest.html'));
   const cookieName = `bridge_http_only_${Date.now()}`;
   let posts = 0;
@@ -65,7 +159,7 @@ async function runSelftest({ entry, request, output = process.stdout }) {
       response.end('{"ok":true}');
       return;
     }
-    if (incoming.url === '/' || incoming.url === '/selftest.html') {
+    if (parsed.pathname === '/' || parsed.pathname === '/selftest.html') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(fixture);
       return;
@@ -219,6 +313,34 @@ async function runSelftest({ entry, request, output = process.stdout }) {
       assert(result.text?.includes('chrome-bridge selftest'), '再読み込み後に読めません');
     });
     await require('./devtools-selftest').runDevtoolsSelftest({ call, raw, check, evaluate, tabId, url, cookieName });
+    let selfId;
+    await check('extensions-list', async () => {
+      const result = await call('extensions');
+      selfId = result.extensions?.find((item) => item.isSelf)?.id;
+      assert(selfId, '自分自身が一覧にありません');
+    });
+    await check('extensions-guard', async () => {
+      assert(selfId, '自分自身のidを取得できていません');
+      const response = await raw('extensions', { action: 'disable', id: selfId });
+      assert(!response.ok && response.error.code === 'INPUT_BLOCKED', 'フラグなしの無効化が拒否されません');
+    });
+    await check('extensions-uninstall-guard', async () => {
+      assert(selfId, '自分自身のidを取得できていません');
+      const blocked = await raw('extensions', { action: 'uninstall', id: selfId });
+      assert(!blocked.ok && blocked.error.code === 'INPUT_BLOCKED', 'フラグなしの削除が拒否されません');
+      const self = await raw('extensions', { action: 'uninstall', id: selfId, userInstructed: true });
+      assert(!self.ok && self.error.code === 'BAD_ARGS', '自分自身の削除が拒否されません');
+    });
+    await check('extensions-open', async () => {
+      assert(selfId, '自分自身のidを取得できていません');
+      const opened = await call('extensions', { action: 'open', id: selfId, page: 'path', path: 'popup.html' });
+      try {
+        assert(opened.url === `chrome-extension://${selfId}/popup.html`, `開いたURLが違います: ${opened.url}`);
+      } finally {
+        assert((await call('close', { tabId: opened.tabId })).closed === true, '開いたタブを閉じられません');
+      }
+    });
+    await runUiSelftest({ call, ui, check, url, output });
     await check('no-focus-steal', async () => {
       await inspectFocus();
       assert(!focusChanged, 'テスト用タブが前面に出ました');

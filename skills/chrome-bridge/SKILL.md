@@ -14,6 +14,9 @@ CLIは `cb`（PATHにある前提）。コマンドの一覧は `cb --help`、�
 |---|---|
 | 一覧、読み取り、スクリーンショット、スクロール、DevToolsの診断・trace取得 | 確認なしで行う |
 | Cookie・Storage・IndexedDB・Cacheの追加/変更/削除/クリア、Service Workerの登録解除/update、サイトデータ消去 | ユーザーの明示的な指示があるときだけ。`--user-instructed` 必須 |
+| 拡張機能の有効化・無効化（`cb extensions enable / disable`） | ユーザーの明示的な指示があるときだけ。`--user-instructed` 必須 |
+| 拡張機能の削除（`cb extensions uninstall`）とインストール | ユーザーが対象の拡張を名指しで頼んだときだけ。確認ダイアログの中身を読んでから承認する |
+| OS側の操作で押す・値を入れる（`cb ui press / set-value`） | ユーザー本人が明示的に頼んだ操作だけ。`--user-approved` / `--user-instructed` 必須 |
 | 表示の切り替えとページ遷移（タブの前面化、メニューの切り替え、アコーディオン、「もっと見る」、ページ送り、リンクでの移動） | 確認なしで行う |
 | サーバーへの送信（POSTなど、サーバー側の状態を書き換える操作）が起きそうなクリック | 押す前にユーザーに確認する |
 | 入力欄（input、select、textarea、編集可能領域、チェックボックス、ラジオ、トグル）への操作 | ユーザーの明示的な指示があるときだけ |
@@ -158,6 +161,98 @@ cb storage-clear --types indexeddb,cache_storage --user-instructed
 ```
 
 `storage-clear` の種類省略は現在オリジンの全サイトデータ。Cookie全消去と取り違えず、ユーザーが指示した対象と範囲を確かめる。
+
+## 拡張機能の管理
+
+一覧、詳細、ページを開く操作は確認なしで行える。`-t` は要らない。
+
+```bash
+cb extensions                                   # 入っている拡張の一覧（id、名前、有効/無効、isSelf）
+cb extensions get --id ID                       # 説明、権限、ホスト権限を足した1件
+cb extensions open --id ID --details            # chrome://extensions の詳細ページ
+cb extensions open --id ID --options            # その拡張の設定ページ（なければ NO_SUCH_RESOURCE）
+cb extensions open --id ID --path popup.html    # 拡張内のページ
+cb extensions enable --id ID --user-instructed
+cb extensions disable --id ID --user-instructed
+cb extensions uninstall --id ID --user-instructed   # 削除の確認ダイアログを出す。承認は下の手順で押す
+```
+
+- `enable` / `disable` は、その拡張の切り替えをユーザーが明示的に指示したときだけ `--user-instructed` を付けて実行する。フラグなしは `INPUT_BLOCKED`。
+- chrome-bridge自身は切り替えられない（`BAD_ARGS`）。ポリシーで入った拡張や、権限増加で止められた拡張は `EXTENSION_LOCKED` になる。
+- `open` で開いたタブはBridgeグループに入り、`cb close` で閉じられる。中身は他の拡張のページか `chrome://` なので、`read` / `elements` / `click` は `CANNOT_ACCESS_PAGE` になる。
+- `uninstall` は確認ダイアログを出すところまで。承認とインストールは、下の「拡張機能のインストールと削除」の手順でOS側の操作と組み合わせる。
+
+## OS側の操作（macOS / Windows）
+
+`cb` で読めない画面を、OSのアクセシビリティAPIで読んで押す。使うのは、`CANNOT_ACCESS_PAGE` になるページ（`chrome://`、Chromeウェブストア、他の拡張のページ）とネイティブダイアログだけ。通常のページは、従来の `read` / `elements` / `click` / `type` を使う。
+
+```bash
+cb extensions open --id ID --details --window   # 専用ウィンドウで開く（cb open <url> --window も同じ）。結果に windowId が付く
+cb ui windows                                   # そのブラウザのウィンドウ一覧（index、title、minimized、focused）
+cb ui tree --window N --area web --id removeButton           # 要素の一覧（ref、role、id、name、value、actions）
+cb ui press --window N --ref 0.3.1:AXButton:9f2c --user-approved
+cb ui set-value --window N --ref 0.4:AXTextField:00ab --text "..." --user-instructed
+cb close -t <tabId>                             # 専用ウィンドウごと閉じる
+```
+
+- 見えるのは各ウィンドウでアクティブなタブの中身だけ。本人のタブを切り替えないよう、対象のページは `--window` で専用ウィンドウに開く。`--window` は `--front` / `--tab` / `--new` と併用できない。
+- `--window N` は `cb ui windows` の `index`。呼び出しのたびに変わりうるので、`tree` の前に `windows` を取り直し、タイトルで選ぶ。
+- `--area` は `web`（ページの中身）/ `native`（ツールバーやダイアログ）/ `all`（既定）。`--role` と `--id` は完全一致、`--name` は部分一致。`--max` は既定300、上限2000。
+- 要素は `--id` で探す（ページの要素ならHTMLのid）。名前はブラウザの表示言語で変わり、役割の名前はOSで違う（macOSは `AXButton`、Windowsは `Button`）。
+- `ref` は `tree` が返した文字列をそのまま渡す。末尾の4桁は名前とidの照合値で、要素が入れ替わっていれば `STALE_REF` になる。
+- `press` と `set-value` は、ユーザー本人が明示的に頼んだ操作だけに `--user-approved` / `--user-instructed` を付けて実行する。フラグなしは `NEEDS_CONFIRMATION` / `INPUT_BLOCKED`。どのボタンでも押せてしまうので、押す前に `tree` で役割と名前を確かめる。
+- `ref` が古いと `STALE_REF`。`tree` を取り直す。押せない要素と値を入れられない要素は `BAD_ARGS`。
+- ページの中のボタンは、`tree` の `actions` に `AXPress` が出ていなくても `press` で押せる（押す間だけChromeのアクセシビリティを一時的に強め、数秒かかる）。
+- マウスカーソルは動かさず、キー入力も送らない。macOSではウィンドウも前面に出さない。
+- `OS_PERMISSION` は、macOSでは `cb` を呼ぶ端末アプリにアクセシビリティの許可がない。`detail.hint` の手順をユーザーに伝える。macOSとWindows以外は `OS_UNSUPPORTED`。
+
+Windowsで違う点。
+
+- ログオン中のデスクトップで `cb` を実行する。SSHなどから呼ぶと `OS_PERMISSION` になる。許可の設定は要らない。
+- `press` はブラウザを一度前面に出すことがある。押したあと元のウィンドウへ戻し、戻せなかったら結果の `foregroundChanged` がtrueになる。メニューを開く `press`（`actions` が `ExpandCollapse` だけの要素）と、ダイアログを開いた `press` は前面のままにする。本人が作業中なら、先にそう伝える。
+- 最小化したウィンドウはページが更新されない。押す前に最小化を解く。
+- フォルダ選択などのダイアログは `cb ui windows` に別の1件（`subrole` が `#32770`）として出る。入力欄は `set-value`、ボタンは `press` で操作する。
+- `chrome://extensions` の「削除」は、`press` しても確認ダイアログが出ない（2026-12-10、Chrome 158）。削除は `cb extensions uninstall` を使う（Windowsでは未確認）。
+
+## 拡張機能のインストールと削除（macOSで確認済み。2026-12-10、Chrome 158）
+
+どちらも、ユーザーが対象の拡張を名指しで頼んだときだけ行う。ダイアログのボタンにはidがないので、役割 `AXButton` と文言で探し、`tree` で見出しの拡張名を確かめてから押す。押したら `cb extensions list` で結果を確かめる。
+
+削除。
+
+```bash
+cb extensions uninstall --id ID --user-instructed    # {id,name,tabId,windowId,pending:true}。専用ウィンドウと確認ダイアログが出る
+cb ui windows                                        # タイトル「「<拡張名>」を削除しますか？」のウィンドウ（先頭に並ぶ）を探す
+cb ui tree --window N                                # 見出しの拡張名、「削除」「キャンセル」のrefを読む
+cb ui press --window N --ref <「削除」のref> --user-approved
+cb extensions list                                   # 消えたことを確かめる
+```
+
+- 承認でもキャンセルでも、専用ウィンドウは自分で閉じる。60秒放置しても閉じる。
+- ダイアログのチェックボックス（不正行為を報告）は触らない。
+- ダイアログが出ている間、Chromeが前面に出ることがある。本人が作業中なら、先にそう伝える。
+- chrome-bridge自身は `BAD_ARGS`、ポリシーで入った拡張は `EXTENSION_LOCKED`、確認を開けなかったら `DEBUGGER_FAILED`。
+
+ウェブストアからのインストール。
+
+```bash
+cb open "https://chromewebstore.google.com/search/<名前>" --window   # ui tree --area web で名前と提供元を読む。読んだら cb close
+cb open "https://chromewebstore.google.com/detail/<ID>" --window    # 結果ページの木にリンク先のURLは出ない。IDが分からなければユーザーに聞く
+cb ui tree --window N --area web                     # 名前、提供元、ユーザー数を読み、頼まれた拡張であることを確かめる
+cb ui press --window N --ref <「Chrome に追加」のref> --user-approved
+cb ui windows                                        # 専用ウィンドウの直後に AXSheet「「<拡張名>」を追加しますか？」が出る
+cb ui tree --window N                                # 拡張名と要求される権限を読み、ユーザーに伝える
+cb ui press --window N --ref <「拡張機能を追加」のref> --user-approved
+cb extensions list                                   # 入ったことを確かめる
+cb close -t <tabId>                                  # 専用ウィンドウを閉じる
+```
+
+- 名前の似た別物が検索結果に並ぶ。提供元とユーザー数で見分け、見分けがつかなければ入れない。
+- 入れた拡張が、本人のウィンドウにウェルカムページのタブを開き、アクティブにすることがある。`cb` が開いたタブではないので `cb close` は `NOT_OWNED` になる。閉じずに、開いたことをユーザーに伝える。
+
+フォルダからのインストール（「パッケージ化されていない拡張機能を読み込む」）は、macOSではできない。`loadUnpacked` を `press` するとフォルダ選択のパネル（`AXSheet`）が出るが、パスの入力欄がなく、行には `AXPress` がないので、`press` と `set-value` ではフォルダを指定できない。パネルは「キャンセル」（id `CancelButton`）で閉じ、ユーザーに読み込みを頼む。Windowsでは「Windowsで違う点」の手順で読み込める。
+
+`chrome://extensions` の一覧ページでは、`removeButton` と `enableToggle` が全拡張で同じidと名前になり、refの照合値も同じになる。別の拡張のボタンを押さないよう、一覧ページのこれらは押さず、削除は `cb extensions uninstall`、切り替えは `cb extensions enable / disable` を使う。
 
 ## バージョン確認と不具合の記録
 
