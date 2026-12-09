@@ -614,8 +614,8 @@ macOSと同じコマンドをWindowsでも動かす。メッセージ形式、�
 - `actions` は、使えるPatternの名前（`Invoke` `Toggle` `ExpandCollapse` `SelectionItem` `Value`）。Patternを持たずウィンドウハンドルを持つWin32のボタンは `Click`、入力欄は `SetText` を出す。
 - `press` は、Invoke → Toggle → ExpandCollapse（展開）→ SelectionItem（選択）の順に、あるものを使う。どれもなく `Click` があれば `BM_CLICK` を送る。どれもなければ `BAD_ARGS`。
 - `set-value` は、ValuePatternがあれば `SetValue`、なく `SetText` があれば `WM_SETTEXT`。パスワード欄（`IsPassword`）の `value` は出さない。
-- マウスカーソルは動かさず、キー入力も送らない。ただし、Toggle・展開・タブの選択・ダイアログを開くInvokeでは、Chromeが前面に出る。`press` は実行前の前面ウィンドウを覚え、実行後に変わっていたら元へ戻すことを試みる。結果に `foregroundChanged`（戻せなかったらtrue）を足す。macOSでは常にfalse。`press` で開いたダイアログが前面に出るのは止めない。`set-value`（ValuePatternは入力欄にフォーカスを移してChromeを前面に出す）と `select` でも、同じく元の前面へ戻す。`set-value` の結果には `foregroundChanged` を足さない。
-- `tree` は読み取りなので、`web` が0件でもウィンドウを前面に出さない。再走査しても0件のままなら、呼び出し側がそのウィンドウのTabItemを `select` する（実機で、これで中身が出た）。
+- マウスカーソルは動かさず、キー入力も送らない。ただし、Toggle・展開・タブの選択・ダイアログを開くInvokeでは、Chromeが前面に出る。`press` は実行前の前面ウィンドウを覚え、実行後に変わっていたら元へ戻すことを試みる。結果に `foregroundChanged`（戻せなかったらtrue）を足す。macOSでは常にfalse。`press` で開いたダイアログも、前面に残さず元へ戻す（確認ダイアログは承認のボタンがフォーカスを持つので、前面に残すと、本人が打ったEnterやSpaceで、`--user-approved` を通らずに承認されるおそれがある。ダイアログの中のボタンは前面でなくても押せる）。前面を戻さないのは、`actions` が `ExpandCollapse` だけの要素（メニュー。戻すと閉じる）を押したときだけ。`set-value`（ValuePatternは入力欄にフォーカスを移してChromeを前面に出す）と `select` でも、同じく元の前面へ戻す。`set-value` の結果には `foregroundChanged` を足さない。
+- 再走査しても `web` が0件で、そのウィンドウのTabItemが1つだけなら、`tree` がそのTabItemを選択し直して、もう1回だけ走査する（実機で、これで中身が出た。タブが1つなら選び直しても表示は変わらない）。TabItemが複数あるウィンドウでは行わない。
 - selftest: macOSと同じ ui 系の項目を使う。`ui-no-focus-steal` は、Windowsでは `press` の結果の `foregroundChanged` がfalseであることを確かめる。
 
 ### 実機で確認した事実
@@ -681,7 +681,8 @@ cb extensions uninstall -b <sel> --id ID --user-instructed
 
 - 拡張cmd `extensions` の `action:"uninstall"`。`userInstructed === true` が必須（なければ `INPUT_BLOCKED`）。自分自身は `BAD_ARGS`、存在しないidは `NO_SUCH_EXTENSION`、`mayDisable` がfalseなら `EXTENSION_LOCKED`。判定の順は `enable` / `disable` と同じ。
 - 手順: 拡張のページ `uninstall.html?id=<ID>` を専用ウィンドウ（`window:true` と同じ作り。前面に出さない）で開く。そのタブにデバッガを一時接続し、ページのボタンの中心へ `Input.dispatchMouseEvent` を送る。ページはクリックの中で `chrome.management.uninstall(id, {showConfirmDialog:true})` を呼ぶ。
-- 結果は `{id,name,tabId,windowId,pending:true}`。確認ダイアログが出た時点で返し、承認は待たない。ページは `management.uninstall` の完了（承認・キャンセル・失敗のどれでも）で自分のウィンドウを閉じる。60秒たっても完了しなければ閉じる。
+- 結果は `{id,name,tabId,windowId,pending:true}`。確認ダイアログが出た時点で返し、承認は待たない。ページは `management.uninstall` の完了（承認・キャンセル・失敗のどれでも）で自分のウィンドウを閉じる。時間では閉じない（確認ダイアログはウィンドウより長く残り、別のウィンドウへ移るため）。呼び出し側は、出したダイアログを承認かキャンセルで必ず閉じる。
+- 確認ダイアログは承認のボタンがフォーカスを持って前面に出ることがある（Windowsで5回中3回。macOSではChromeが最前面のアプリになった）。前面に残すと、本人が打ったEnterやSpaceで、承認の手順を通らずに削除されるおそれがある。そこで `cb` は、要求を送る前にOSドライバで最前面を覚え、結果を受け取ったあと、ブラウザが最前面にいれば元へ戻す。ドライバの op は `foreground`（`action:"get"` は `{token}` を返し、`action:"restore"` は `token` を受けて `{foregroundChanged}` を返す。macOSの token は最前面のアプリのpid、Windowsは前面のウィンドウのハンドル）。Windowsの見張り方は `press` と同じ。結果に `foregroundChanged`（戻せなかったらtrue）を足す。ドライバが使えないとき（`OS_PERMISSION` `OS_UNSUPPORTED`）は戻さず、`foregroundChanged` はnullにして、削除の要求自体は通す。
 - 呼び出し側は、`cb ui windows` で確認ダイアログを探し、`cb ui tree` で中身を読み、本人が頼んだ削除であることを確かめてから `cb ui press --user-approved` で承認する。結果は `cb extensions list` で確かめる。
 - クリックが届かず `management.uninstall` が呼ばれなかった場合（5秒待つ）は、ウィンドウを閉じて `DEBUGGER_FAILED` を返す。
 - `uninstall.html` は外部リソースを読み込まない。URLのidが32文字のa〜pでなければ何もしない。ボタンはCDPの実入力（`isTrusted`）でしか反応しない。

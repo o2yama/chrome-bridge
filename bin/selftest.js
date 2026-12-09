@@ -85,9 +85,7 @@ async function runUiSelftest({ call, ui, check, url, output }) {
       opened = await call('open', { url: `${url}?ui=${token}`, window: true });
       assert(Number.isInteger(opened.windowId), 'windowIdが返りません');
       // 開いた直後はページの中身がまだ木に出ていないことがあるので、出るまで待つ。
-      const started = Date.now();
-      const deadline = started + 10000;
-      let surfaced = false;
+      const deadline = Date.now() + 10000;
       for (;;) {
         await locate();
         if (window !== undefined) {
@@ -95,14 +93,6 @@ async function runUiSelftest({ call, ui, check, url, output }) {
           if (found) {
             assert(/^\d+(\.\d+)*:[^\s:]+:[0-9a-f]{4}$/.test(found.ref), `refの形が違います: ${found.ref}`);
             return;
-          }
-          // Windowsでは、他のウィンドウに完全に隠れたまま読み込んだページは、中身が木に出ない。
-          // タブを選択して一度前面に出すと出る（ドライバが前面を元へ戻す）。
-          if (isWindows && !surfaced && Date.now() - started > 2500) {
-            surfaced = true;
-            const tab = (await driver({ op: 'tree', window, area: 'native', role: 'TabItem', name: '', id: '', max: 300 })).elements[0];
-            if (tab) await driver({ op: 'select', window, ref: tab.ref, userApproved: true });
-            continue;
           }
         }
         assert(Date.now() < deadline, window === undefined ? '専用ウィンドウがOS側の一覧に出ません' : 'ページのボタンがOS側の木に出ません');

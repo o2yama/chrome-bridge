@@ -55,6 +55,10 @@ test('Windowsの値: 起動スクリプト、マニフェスト、レジスト�
     path: 'C:\\apps\\chrome-bridge\\host\\run-host.bat',
     content: '@echo off\r\n"C:\\Program Files\\nodejs\\node.exe" "C:\\apps\\chrome-bridge\\host\\host.js"\r\n',
   });
+  assert.equal(
+    platformValues('win32', { ...input, root: 'C:\\apps\\日本語 パス' }).runner.content,
+    '@echo off\r\nchcp 65001 >nul\r\n"C:\\Program Files\\nodejs\\node.exe" "C:\\apps\\日本語 パス\\host\\host.js"\r\n',
+  );
   const manifestPath = `C:\\Users\\a b\\.chrome-bridge\\${hostName}.json`;
   assert.deepEqual(values.manifests, [{ path: manifestPath }]);
   assert.deepEqual(values.registry, { key: `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${hostName}`, value: manifestPath });

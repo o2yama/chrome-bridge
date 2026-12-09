@@ -247,7 +247,8 @@ function loadUninstallPage(search) {
     tabs: { getCurrent: async () => ({ id: 6 }), remove: async (id) => { calls.push(['remove', id]); } },
   };
   const context = vm.createContext({
-    chrome, URLSearchParams, setTimeout, clearTimeout,
+    // タイマーを渡さない。時間で閉じる処理が戻ると ReferenceError で落ちる。
+    chrome, URLSearchParams,
     location: { search },
     window: { close: () => calls.push(['windowClose']) },
     document: { documentElement: { dataset }, getElementById: (id) => ({ addEventListener: (type, fn) => { if (id === 'uninstall' && type === 'click') listener = fn; } }) },

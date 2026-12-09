@@ -26,10 +26,14 @@ function platformValues(osName, { home, root, nodePath, env = {} }) {
     const manifestPath = win.join(home, '.chrome-bridge', `${hostName}.json`);
     const driverFile = win.join(root, 'os', 'win.ps1');
     const batchQuote = (value) => `"${value.replaceAll('%', '%%')}"`;
+    const launch = `${batchQuote(nodePath)} ${batchQuote(win.join(root, 'host', 'host.js'))}`;
+    // cmd.exeは.batを現在のコードページ（日本語のWindowsではCP932）で読む。UTF-8で書いた日本語のパスが化けて
+    // hostが起動しないので、パスの行より前でUTF-8に切り替える。
+    const codePage = /[^\x00-\x7f]/.test(launch) ? 'chcp 65001 >nul\r\n' : '';
     return {
       runner: {
         path: win.join(root, 'host', 'run-host.bat'),
-        content: `@echo off\r\n${batchQuote(nodePath)} ${batchQuote(win.join(root, 'host', 'host.js'))}\r\n`,
+        content: `@echo off\r\n${codePage}${launch}\r\n`,
       },
       manifests: [{ path: manifestPath }],
       registry: {

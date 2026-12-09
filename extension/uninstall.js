@@ -1,4 +1,3 @@
-const UNINSTALL_WAIT_MS = 60000;
 const targetId = new URLSearchParams(location.search).get("id") || "";
 let started = false;
 
@@ -21,14 +20,12 @@ if (/^[a-p]{32}$/.test(targetId)) {
     if (!event.isTrusted || started) return;
     started = true;
     setState("called");
-    const timer = setTimeout(closeSelf, UNINSTALL_WAIT_MS);
     try {
       await chrome.management.uninstall(targetId, { showConfirmDialog: true });
       setState("done");
     } catch (error) {
       setState(`failed:${String(error?.message || error)}`);
     }
-    clearTimeout(timer);
     await closeSelf();
   });
 }

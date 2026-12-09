@@ -7,6 +7,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Web.Extensi
 Add-Type -Namespace ChromeBridge -Name User32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")] public static extern IntPtr SetText(IntPtr window, uint message, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
@@ -231,8 +232,6 @@ function Get-Entries([int]$browserPid) {
   $script:Allowed = Get-AllowedPids $browserPid
   $foreground = $User32::GetForegroundWindow()
   $entries = New-Object System.Collections.Generic.List[object]
-  # Every window the browser shows, including menus and popups that hang under a main window.
-  $script:Handles = New-Object System.Collections.Generic.HashSet[int]
   $add = {
     param($element, [bool]$dialog, [IntPtr]$handle)
     $entries.Add(@{
@@ -254,11 +253,9 @@ function Get-Entries([int]$browserPid) {
     if (-not $script:Allowed.Contains([int]$top.Cached.ProcessId)) { continue }
     $window = $top.GetUpdatedCache($Cache)
     & $add $window $false ([IntPtr]$window.Cached.NativeWindowHandle)
-    [void]$script:Handles.Add($window.Cached.NativeWindowHandle)
     $bubbles = New-Object System.Collections.Generic.List[object]
     $child = First-Child $window $Cache
     while ($null -ne $child) {
-      [void]$script:Handles.Add($child.Cached.NativeWindowHandle)
       if (Test-Dialog $child) {
         if ($script:Allowed.Contains([int]$child.Cached.ProcessId)) { & $add $child $true ([IntPtr]$child.Cached.NativeWindowHandle) }
       } else {
@@ -266,7 +263,6 @@ function Get-Entries([int]$browserPid) {
         $widget = First-Child $child $Cache
         while ($null -ne $widget) {
           if ($widget.Cached.ClassName -eq 'Chrome_WidgetWin_1' -and $widget.Cached.NativeWindowHandle -ne 0 -and $script:Allowed.Contains([int]$widget.Cached.ProcessId)) {
-            [void]$script:Handles.Add($widget.Cached.NativeWindowHandle)
             $inner = First-Child $widget $Cache
             while ($null -ne $inner -and $inner.Cached.ControlType -ne $CT::Window) { $inner = Next-Sibling $inner $Cache }
             if ($null -ne $inner) { $bubbles.Add(@($inner, [IntPtr]$widget.Cached.NativeWindowHandle)) }
@@ -356,6 +352,18 @@ function Get-Tree($request) {
   if ($script:Area -ne 'native' -and -not $entry.dialog -and -not $script:WebSeen -and -not $script:Stop) {
     Start-Sleep -Milliseconds 400
     & $walk
+    if (-not $script:WebSeen -and -not $script:Stop) {
+      # A page loaded while its window was fully covered stays empty until its tab is selected again.
+      # With several tabs a selection could switch the page, so it is done only when there is one.
+      $tabs = $entry.element.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::TabItem)))
+      $pattern = $null
+      if ($tabs.Count -eq 1 -and $tabs[0].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        $before = $User32::GetForegroundWindow()
+        try { $pattern.Select() } catch {}
+        [void](Restore-Foreground $before $request.pid $false)
+        & $walk
+      }
+    }
   }
   [ordered]@{
     window = [ordered]@{ index = $entry.summary.index; title = $entry.summary.title }
@@ -413,26 +421,39 @@ function Switch-FromNewProcess([IntPtr]$window, [int]$browserPid) {
   [void]$child.WaitForExit(10000)
 }
 
-# Returns $true when the foreground window is not the one from before the press.
-function Restore-Foreground([IntPtr]$before, $knownHandles, [int]$browserPid, [bool]$keepFront) {
-  $deadline = [DateTime]::UtcNow.AddMilliseconds(600)
-  while ($User32::GetForegroundWindow() -eq $before) {
-    if ([DateTime]::UtcNow -ge $deadline) { return $false }
-    Start-Sleep -Milliseconds 50
+function Test-BrowserWindow([IntPtr]$window) {
+  $owner = [uint32]0
+  [void]$User32::GetWindowThreadProcessId($window, [ref]$owner)
+  $script:Allowed.Contains([int]$owner)
+}
+
+# Returns $true when a window of the browser is left in front of the window from before the action.
+# A window of another application in front is the person's own switch, and is left alone.
+function Restore-Foreground([IntPtr]$before, [int]$browserPid, [bool]$keepFront) {
+  # The browser comes to the front a little after the action, and a dialog the action opened a little after that.
+  # A dialog goes back behind as well: its default button holds the focus, and a key the person types would approve it.
+  $limit = [DateTime]::UtcNow.AddMilliseconds(4000)
+  $quiet = [DateTime]::UtcNow.AddMilliseconds(1000)
+  $unknown = [IntPtr]::Zero
+  while ([DateTime]::UtcNow -lt $quiet -and [DateTime]::UtcNow -lt $limit) {
+    $now = $User32::GetForegroundWindow()
+    if ($now -ne $before -and $now -ne $unknown -and -not (Test-BrowserWindow $now)) {
+      # The folder picker belongs to a child process that the press has only just started.
+      $script:Allowed = Get-AllowedPids $browserPid
+      if (-not (Test-BrowserWindow $now)) { $unknown = $now }
+    }
+    if ($now -ne $before -and (Test-BrowserWindow $now)) {
+      if ($keepFront -or $before -eq [IntPtr]::Zero) { return $true }
+      if (-not $User32::SetForegroundWindow($before)) { Switch-FromNewProcess $before $browserPid }
+      Start-Sleep -Milliseconds 50
+      # The window from before is gone (a dialog that the press closed), so there is nothing to go back to.
+      if ($User32::GetForegroundWindow() -eq $now) { return $true }
+      $quiet = [DateTime]::UtcNow.AddMilliseconds(700)
+    }
+    Start-Sleep -Milliseconds 30
   }
-  # A dialog opened by the press takes the foreground a little after the browser does.
-  Start-Sleep -Milliseconds 400
-  if ($User32::GetForegroundWindow() -eq $before) { return $false }
-  if ($keepFront) { return $true }
-  [void](Get-Entries $browserPid)
-  foreach ($handle in $script:Handles) {
-    # The press opened a window (dialog, popup). It is meant to be in front.
-    if (-not $knownHandles.Contains($handle)) { return $true }
-  }
-  if ($before -eq [IntPtr]::Zero) { return $true }
-  if (-not $User32::SetForegroundWindow($before)) { Switch-FromNewProcess $before $browserPid }
-  Start-Sleep -Milliseconds 100
-  $User32::GetForegroundWindow() -ne $before
+  $now = $User32::GetForegroundWindow()
+  $now -ne $before -and (Test-BrowserWindow $now)
 }
 
 function Invoke-Guarded([string]$key, $request, [scriptblock]$action) {
@@ -446,7 +467,6 @@ function Invoke-Press($request) {
   $target = Resolve-Ref $request
   $element = $target.element
   $actions = $target.actions
-  $knownHandles = $script:Handles
   $before = $User32::GetForegroundWindow()
   # A menu closes as soon as the browser loses the foreground, so an expansion is left in front.
   $keepFront = -not $actions.Contains('Invoke') -and -not $actions.Contains('Toggle') -and $actions.Contains('ExpandCollapse')
@@ -462,17 +482,16 @@ function Invoke-Press($request) {
     }
   } catch {
     # A press that failed can still have brought the browser to the front.
-    [void](Restore-Foreground $before $knownHandles $request.pid $false)
+    [void](Restore-Foreground $before $request.pid $false)
     throw
   }
-  [ordered]@{ pressed = $target.summary; foregroundChanged = [bool](Restore-Foreground $before $knownHandles $request.pid $keepFront) }
+  [ordered]@{ pressed = $target.summary; foregroundChanged = [bool](Restore-Foreground $before $request.pid $keepFront) }
 }
 
 function Invoke-Select($request) {
   $target = Resolve-Ref $request
   $element = $target.element
   $actions = $target.actions
-  $knownHandles = $script:Handles
   $before = $User32::GetForegroundWindow()
   try {
     Invoke-Guarded 'SelectFailed' $request {
@@ -480,10 +499,10 @@ function Invoke-Select($request) {
       else { Fail 'BAD_ARGS' 'NoSelect' @{ ref = $request.ref; role = $target.summary.role } }
     }
   } catch {
-    [void](Restore-Foreground $before $knownHandles $request.pid $false)
+    [void](Restore-Foreground $before $request.pid $false)
     throw
   }
-  [ordered]@{ selected = $target.summary; foregroundChanged = [bool](Restore-Foreground $before $knownHandles $request.pid $false) }
+  [ordered]@{ selected = $target.summary; foregroundChanged = [bool](Restore-Foreground $before $request.pid $false) }
 }
 
 function Set-ElementValue($request) {
@@ -491,7 +510,6 @@ function Set-ElementValue($request) {
   $target = Resolve-Ref $request
   $element = $target.element
   $actions = $target.actions
-  $knownHandles = $script:Handles
   $before = $User32::GetForegroundWindow()
   try {
     Invoke-Guarded 'ValueFailed' $request {
@@ -504,7 +522,7 @@ function Set-ElementValue($request) {
     }
   } finally {
     # SetValue focuses the field and brings the browser to the front, where it would swallow what the person types.
-    [void](Restore-Foreground $before $knownHandles $request.pid $false)
+    [void](Restore-Foreground $before $request.pid $false)
   }
   [ordered]@{ set = $target.summary }
 }
