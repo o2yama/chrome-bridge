@@ -336,7 +336,7 @@ test('CLIは引数を検証して転送し、helpは接続なしで成功する'
     const result = await runCli(['extensions', ...argv], temp);
     assert.equal(result.code, 0, `${argv.join(' ')}: ${result.stderr}`);
     assert.deepEqual(requests.at(-1).args, expected);
-    assert.deepEqual(JSON.parse(result.stdout), { echoed: true });
+    assert.deepEqual(JSON.parse(result.stdout), argv[0] === 'uninstall' ? { echoed: true, foregroundChanged: null } : { echoed: true });
   }
 
   const blocked = await runCli(['extensions', 'disable', '--id', OTHER, '--json'], temp);

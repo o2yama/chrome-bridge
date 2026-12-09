@@ -1,4 +1,5 @@
 ObjC.import('ApplicationServices');
+ObjC.import('AppKit');
 ObjC.import('Foundation');
 
 const MAX_DEPTH = 40;
@@ -289,6 +290,26 @@ function setValue(input) {
   return { set: target.summary };
 }
 
+function frontPid() {
+  // 実行ループを回さないと、NSWorkspaceは起動時の最前面を返し続ける。
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+  const app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+  return app.isNil() ? 0 : app.processIdentifier;
+}
+
+// macOSの確認ダイアログは、ブラウザが最前面でなくなると閉じてキャンセルになる。
+// 元のアプリへ戻すと承認できなくなるので、戻さずに、ブラウザが最前面に残ったかだけを返す。
+function foreground(input) {
+  if (input.action === 'get') return { token: frontPid() };
+  if (input.action !== 'restore' || !Number.isInteger(input.token)) fail('BAD_ARGS', 'actionかtokenが不正です');
+  if (input.token === input.pid) return { foregroundChanged: false };
+  const limit = Date.now() + 1000;
+  while (Date.now() < limit) {
+    if (frontPid() === input.pid) return { foregroundChanged: true };
+  }
+  return { foregroundChanged: false };
+}
+
 function handle(input) {
   if (!Number.isInteger(input.pid) || input.pid <= 0) fail('BAD_ARGS', 'pidが不正です');
   if (input.op === 'windows') {
@@ -299,6 +320,7 @@ function handle(input) {
   if (input.op === 'press') return press(input);
   if (input.op === 'select') return select(input);
   if (input.op === 'setValue') return setValue(input);
+  if (input.op === 'foreground') return foreground(input);
   return fail('BAD_ARGS', 'opが不正です');
 }
 

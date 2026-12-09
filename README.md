@@ -9,6 +9,7 @@
 - macOS（Google Chrome と Arc）
 - Windows（Google Chrome のみ）
 - Node.js 18 以上（依存パッケージなし）
+- `cb extensions` と `cb ui` は Google Chrome でだけ確認している（Arc は未確認）
 
 ## インストール
 
@@ -38,6 +39,8 @@
 - `host\run-host.bat` を書く。
 - マニフェストを `%USERPROFILE%\.chrome-bridge\com.o2yama.chrome_bridge.json` に置く。
 - レジストリ `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.o2yama.chrome_bridge` の既定値に、そのマニフェストのパスを書く。
+
+日本語を含むパスへ入れた場合は、`run-host.bat` に `chcp 65001` の行を入れて起動できるようにしています。ただし、その `.bat` を実際のChromeが起動するところまでは確認していません。
 
 ## 基本の使い方
 
@@ -82,7 +85,7 @@ Security等で得られない情報は `null` です。
 | `ui windows` / `ui tree` | ブラウザのウィンドウと、その中の要素（役割・名前・値）をOSのアクセシビリティAPIで読む |
 | `ui press` / `ui select` / `ui set-value` | OSのアクセシビリティAPIでボタンを押す、一覧の行を選ぶ、値を入れる |
 
-`ui` は、`chrome://`、Chromeウェブストア、他の拡張機能のページ、ネイティブダイアログなど、ほかのコマンドで読めない画面のためのものです。`cb open <url> --window` か `cb extensions open ... --window` で専用ウィンドウに開いてから使います。要素は `cb ui tree --id <HTMLのid>` で探せます。macOSでは、`cb` を実行する端末アプリにアクセシビリティの許可が要ります。Windowsでは許可は要りませんが、ログオン中のデスクトップで実行する必要があり（SSH越しでは動きません）、`ui press` / `ui select` / `ui set-value` がブラウザを一度前面に出すことがあります。`cb extensions uninstall --id ID --user-instructed` は、拡張機能の削除の確認ダイアログを出すところまでを行います。承認は、`cb ui windows` と `cb ui tree` でダイアログの中身を確かめてから `cb ui press` で押します。拡張機能の有効化・無効化・削除には `--user-instructed`、`ui press` と `ui select` には `--user-approved`、`ui set-value` には `--user-instructed` が必要です。
+`ui` は、`chrome://`、Chromeウェブストア、他の拡張機能のページ、ネイティブダイアログなど、ほかのコマンドで読めない画面のためのものです。`cb open <url> --window` か `cb extensions open ... --window` で専用ウィンドウに開いてから使います。要素は `cb ui tree --id <HTMLのid>` で探せます。macOSでは、`cb` を実行する端末アプリにアクセシビリティの許可が要ります。Windowsでは許可は要りませんが、ログオン中のデスクトップで実行する必要があり（SSH越しでは動きません）、`ui press` / `ui select` / `ui set-value` がブラウザを一瞬だけ前面に出すことがあります。`cb extensions uninstall --id ID --user-instructed` は、拡張機能の削除の確認ダイアログを出すところまでを行います。承認は、`cb ui windows` と `cb ui tree` でダイアログの中身を確かめてから `cb ui press` で押します。拡張機能の有効化・無効化・削除には `--user-instructed`、`ui press` と `ui select` には `--user-approved`、`ui set-value` には `--user-instructed` が必要です。
 
 保存データの変更・削除・登録解除・update・クリアには `--user-instructed` が必要です。Cookie値は既定で伏せ、Storage / IndexedDB / Cacheは秘密キー名やJWTの値を伏せます。`--reveal` で解除できます（network一覧・detailにも対応）。詳しい許可範囲と使用例は [スキル](skills/chrome-bridge/SKILL.md) を参照してください。
 
@@ -132,9 +135,12 @@ reg delete HKCU\Software\Google\Chrome\NativeMessagingHosts\com.o2yama.chrome_br
 - 拡張機能は全サイトへのアクセス権限（`<all_urls>`）を持ちます。読み込んだプロファイルで開いているページは、ログイン中のサービスも含めてすべて読めます。
 - 拡張機能は `debugger` 権限を持ちます。実際のマウス・キー入力、スクリーンショット、コンソールと通信の記録、画面幅の切り替えなどで、タブにデバッガを接続します。
 - `cb eval` はページ内で任意のJavaScriptを実行できます。
+- 拡張機能は `management` 権限を持ちます。同じプロファイルに入っている他の拡張機能の一覧を取得し、有効化・無効化・削除ができます。
+- macOSで `cb ui` を使うには、`cb` を呼ぶ端末アプリにアクセシビリティの許可を付けます。許可を付けると、その端末から動くプロセスはどれでも、他のアプリの画面を操作できるようになります。
 - ブラウザの識別のために、プロファイルにログイン中のGoogleアカウントのメールアドレスを取得します（`identity.email` 権限）。メールアドレスは `cb browsers` などの出力に出ます。
 - CLIとホストの間に認証はありません。ソケットは本人だけが読み書きできる権限（ディレクトリ700、ソケット600）で作りますが、同じOSユーザーで動くプロセスなら、どれでも命令を送れます。
 - 送信系のクリックと入力の確認ガードは、誤操作を防ぐための最低線です。`cb eval` を使えば回避できるので、安全の境界にはなりません。
+- `cb ui` の確認ガード（`--user-approved` / `--user-instructed`）は、フラグの有無を見るだけです。フラグを付ければどのボタンでも押せるので、安全の境界にはなりません。
 - `cb network --detail` は認証ヘッダーなどを伏せて返しますが、レスポンス本文は伏せません。
 
 信頼できるマシンで、自分の責任で使ってください。共用のマシンや、信頼できないプログラムを動かす環境には向きません。

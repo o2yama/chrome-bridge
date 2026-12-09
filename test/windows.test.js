@@ -240,16 +240,23 @@ test('Windows: ドライバは不正な入力をBAD_ARGSで返し、日本語を
   assert.deepEqual(runWinDriver({ op: 'windows', pid: 0 }), { ok: false, error: { code: 'BAD_ARGS', message: 'pidが不正です', detail: {} } });
   assert.deepEqual(runWinDriver({ op: 'windows' }).error.code, 'BAD_ARGS');
   assert.deepEqual(runWinDriver({ op: 'nope', pid: process.pid }), { ok: false, error: { code: 'BAD_ARGS', message: 'opが不正です', detail: {} } });
+  for (const input of [{ action: 'restore' }, { action: 'restore', token: 'x' }, { action: 'nope', token: '1' }, { token: '1' }]) {
+    assert.deepEqual(runWinDriver({ op: 'foreground', pid: process.pid, ...input }), { ok: false, error: { code: 'BAD_ARGS', message: 'actionかtokenが不正です', detail: {} } });
+  }
 });
 
 test('Windows: ドライバはウィンドウのないpidに空の一覧を返す。セッション0ではOS_PERMISSION', windowsOnly, () => {
   const listed = runWinDriver({ op: 'windows', pid: process.pid });
   if (listed.ok) {
     assert.deepEqual(listed.result, { windows: [], total: 0 });
+    const front = runWinDriver({ op: 'foreground', action: 'get', pid: process.pid });
+    assert.match(front.result.token, /^\d+$/);
+    assert.deepEqual(runWinDriver({ op: 'foreground', action: 'restore', pid: process.pid, token: front.result.token }).result, { foregroundChanged: false });
     assert.equal(runWinDriver({ op: 'tree', pid: process.pid, window: 0 }).error.code, 'BAD_ARGS');
     assert.equal(runWinDriver({ op: 'press', pid: process.pid, window: 0, ref: '0:Button' }).error.code, 'BAD_ARGS');
   } else {
     assert.equal(listed.error.code, 'OS_PERMISSION');
+    assert.equal(runWinDriver({ op: 'foreground', action: 'get', pid: process.pid }).error.code, 'OS_PERMISSION');
     assert.match(listed.error.detail.hint, /ログオン中のデスクトップ/);
   }
 });

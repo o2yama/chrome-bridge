@@ -16,6 +16,7 @@ fs.appendFileSync(process.env.DRIVER_LOG, JSON.stringify(input) + '\\n');
 const mode = process.env.DRIVER_MODE || 'ok';
 if (mode === 'hang') setTimeout(() => {}, 60000);
 else if (mode === 'garbage') { process.stderr.write('execution error: boom\\n'); process.exit(1); }
+else if (mode === 'ok' && input.op === 'foreground') process.stdout.write(JSON.stringify({ ok: true, result: input.action === 'get' ? { token: 77 } : { foregroundChanged: process.env.DRIVER_FRONT === 'stuck' } }));
 else if (mode === 'ok') process.stdout.write(JSON.stringify({ ok: true, result: { op: input.op } }) + '\\n');
 else process.stdout.write(JSON.stringify({ ok: false, error: { code: mode, message: 'driver said no', detail: { cause: 'AXError -1', hint: 'allow it' } } }));
 `;
@@ -199,4 +200,55 @@ function run() {
   assert.equal(result.first, result.again);
   assert.notEqual(result.first, result.second);
   assert.notEqual(result.first, result.plain);
+});
+
+test('extensions uninstallは要求の前に最前面を覚え、結果のあとに戻して、foregroundChangedを足す', async (t) => {
+  const { run, inputs, requests, failures } = await setup(t);
+  const id = 'abcdefghijklmnopabcdefghijklmnop';
+  let result = await run(['extensions', 'uninstall', '--id', id, '--user-instructed', '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { echoed: true, foregroundChanged: false });
+  assert.deepEqual(inputs(), [
+    { op: 'foreground', action: 'get', pid: 4321 },
+    { op: 'foreground', action: 'restore', token: 77, pid: 4321 },
+  ]);
+  assert.deepEqual(requests.map((request) => request.args), [{ action: 'uninstall', id, userInstructed: true }]);
+
+  result = await run(['extensions', 'uninstall', '--id', id, '--user-instructed'], { DRIVER_FRONT: 'stuck' });
+  assert.equal(JSON.parse(result.stdout).foregroundChanged, true);
+
+  // ガードで止まる要求では、ドライバを呼ばない。
+  const before = inputs().length;
+  result = await run(['extensions', 'uninstall', '--id', id, '--json']);
+  assert.deepEqual(JSON.parse(result.stdout), { echoed: true, foregroundChanged: null });
+  result = await run(['extensions', 'disable', '--id', id, '--user-instructed', '--json']);
+  assert.deepEqual(JSON.parse(result.stdout), { echoed: true });
+  assert.equal(inputs().length, before);
+  assert.deepEqual(failures(), []);
+});
+
+test('extensions uninstallは、ドライバが使えなくても要求を通し、foregroundChangedをnullにする', async (t) => {
+  const { run, inputs, requests, failures } = await setup(t);
+  const id = 'abcdefghijklmnopabcdefghijklmnop';
+  const argv = ['extensions', 'uninstall', '--id', id, '--user-instructed', '--json'];
+  const cases = [
+    { DRIVER_MODE: 'OS_PERMISSION' }, { DRIVER_MODE: 'OS_FAILED' }, { DRIVER_MODE: 'garbage' },
+    { CHROME_BRIDGE_OS_DRIVER: '', CHROME_BRIDGE_OS: 'linux' },
+  ];
+  for (const env of cases) {
+    const result = await run(argv, env);
+    assert.equal(result.code, 0, `${JSON.stringify(env)}: ${result.stderr}`);
+    assert.deepEqual(JSON.parse(result.stdout), { echoed: true, foregroundChanged: null });
+  }
+  // 最前面を覚えられなかったときは、戻す呼び出しもしない。
+  assert.deepEqual(inputs().map((input) => input.action), ['get', 'get', 'get']);
+  assert.equal(requests.length, cases.length);
+  assert.deepEqual(failures(), []);
+});
+
+test('extensions uninstallは、browserPidがなければドライバを呼ばない', async (t) => {
+  const { run, inputs } = await setup(t, { browserPid: undefined });
+  const result = await run(['extensions', 'uninstall', '--id', 'abcdefghijklmnopabcdefghijklmnop', '--user-instructed', '--json']);
+  assert.deepEqual(JSON.parse(result.stdout), { echoed: true, foregroundChanged: null });
+  assert.deepEqual(inputs(), []);
 });

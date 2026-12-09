@@ -54,6 +54,8 @@ $Text = @{
   NoValue = '\u3053\u306e\u8981\u7d20\u306b\u306f\u5024\u3092\u8a2d\u5b9a\u3067\u304d\u307e\u305b\u3093'
   # failed to set the value
   ValueFailed = '\u5024\u3092\u8a2d\u5b9a\u3067\u304d\u307e\u305b\u3093'
+  # action or token is invalid
+  BadToken = 'action\u304btoken\u304c\u4e0d\u6b63\u3067\u3059'
   # cannot read the desktop elements
   NoDesktop = '\u30c7\u30b9\u30af\u30c8\u30c3\u30d7\u306e\u8981\u7d20\u3092\u8aad\u3081\u307e\u305b\u3093'
   # run on the logged-on desktop (session 0 such as SSH sees an empty UI Automation tree)
@@ -415,7 +417,7 @@ function Switch-FromNewProcess([IntPtr]$window, [int]$browserPid) {
   $start.RedirectStandardInput = $true
   $start.RedirectStandardOutput = $true
   $child = [System.Diagnostics.Process]::Start($start)
-  $child.StandardInput.Write("{`"op`":`"foreground`",`"pid`":$browserPid,`"handle`":`"$($window.ToInt64())`"}")
+  $child.StandardInput.Write("{`"op`":`"foreground`",`"action`":`"switch`",`"pid`":$browserPid,`"token`":`"$($window.ToInt64())`"}")
   $child.StandardInput.Close()
   [void]$child.StandardOutput.ReadToEnd()
   [void]$child.WaitForExit(10000)
@@ -527,6 +529,20 @@ function Set-ElementValue($request) {
   [ordered]@{ set = $target.summary }
 }
 
+function Invoke-Foreground($request) {
+  $action = [string]$request.action
+  if ($action -eq 'get') {
+    if ($null -eq (First-Child $AE::RootElement $PidOnly)) { Fail 'OS_PERMISSION' 'NoDesktop' @{ hint = (Get-Text 'NoDesktopHint') } }
+    return [ordered]@{ token = [string]$User32::GetForegroundWindow().ToInt64() }
+  }
+  $handle = [long]0
+  if (($action -ne 'restore' -and $action -ne 'switch') -or -not [long]::TryParse([string]$request.token, [ref]$handle)) { Fail 'BAD_ARGS' 'BadToken' }
+  # Internal: only Switch-FromNewProcess sends this.
+  if ($action -eq 'switch') { return [ordered]@{ switched = [bool]$User32::SetForegroundWindow([IntPtr]$handle) } }
+  $script:Allowed = Get-AllowedPids $request.pid
+  [ordered]@{ foregroundChanged = [bool](Restore-Foreground ([IntPtr]$handle) $request.pid $false) }
+}
+
 function Invoke-Request($request) {
   if ($request.pid -isnot [int] -or $request.pid -le 0) { Fail 'BAD_ARGS' 'BadPid' }
   switch ([string]$request.op) {
@@ -539,8 +555,7 @@ function Invoke-Request($request) {
     'press' { return Invoke-Press $request }
     'select' { return Invoke-Select $request }
     'setValue' { return Set-ElementValue $request }
-    # Internal: only Switch-FromNewProcess sends this.
-    'foreground' { return [ordered]@{ switched = [bool]$User32::SetForegroundWindow([IntPtr][long]$request.handle) } }
+    'foreground' { return Invoke-Foreground $request }
   }
   Fail 'BAD_ARGS' 'BadOp'
 }

@@ -453,6 +453,14 @@ async function uiRequest(entry, args) {
   return response;
 }
 
+// 最前面を覚える・戻すだけの補助なので、ドライバが使えなくても本体の要求は止めず、nullを返す。
+async function foregroundRequest(entry, input) {
+  const command = osDriverCommand();
+  if (!command || !Number.isInteger(entry.browser.browserPid)) return null;
+  const response = await runOsDriver(command, { op: 'foreground', ...input, pid: entry.browser.browserPid });
+  return response.ok ? response.result : null;
+}
+
 function readFailures() {
   try {
     return fs.readFileSync(failuresPath, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -1023,7 +1031,15 @@ async function main() {
         if (options['--front']) args.front = true;
         if (options['--window']) args.window = true;
       }
+      // 確認ダイアログが前面に残ると、本人が打ったキーで承認されうるので、出す前の最前面へ戻す。
+      const guarded = action === 'uninstall' && args.userInstructed === true;
+      const entry = guarded ? select(entries, options['-b']) : null;
+      const token = guarded ? (await foregroundRequest(entry, { action: 'get' }))?.token : undefined;
       const result = await sendSelected(entries, options['-b'], 'extensions', args, options['--json']);
+      if (action === 'uninstall') {
+        const restored = token === undefined ? null : await foregroundRequest(entry, { action: 'restore', token });
+        result.foregroundChanged = typeof restored?.foregroundChanged === 'boolean' ? restored.foregroundChanged : null;
+      }
       printResult('extensions', result, options['--json']);
       return;
     }
