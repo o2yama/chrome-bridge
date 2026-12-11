@@ -1,4 +1,4 @@
-importScripts("debugger.js", "tab-commands.js", "status.js", "devtools.js", "application.js", "panels.js", "extensions.js");
+importScripts("debugger.js", "tab-commands.js", "status.js", "devtools.js", "application.js", "panels.js", "extensions.js", "bookmarks.js");
 
 const NATIVE_HOST = "com.o2yama.chrome_bridge";
 const CONNECTION_ALARM = "chrome-bridge-connection";
@@ -429,6 +429,7 @@ async function dispatch(request) {
     case "exportRead": return exportRead(args);
     case "exportRelease": return exportRelease(args);
     case "extensions": return extensions(args);
+    case "bookmarks": return bookmarks(args);
     case "eval": return evaluate(args);
     case "selftestResult": return selftestResult(args);
     case "hello":

@@ -1,6 +1,6 @@
 ---
 name: chrome-bridge
-description: 拡張機能 chrome-bridge を入れたChrome系ブラウザを、CLI `cb` で読み取り中心に操作する。どのブラウザか（ログイン中のアカウント、プロファイル名、シークレットかどうか）を見分け、タブを指定して本文を読み、スクロールし、必要ならクリックする。「今開いてるタブを読んで」「〇〇のアカウントのChromeで開いてるページを見て」「シークレットのタブを読んで」「cbで」「chrome-bridgeで」と言われたときに使う。URLを開く、本物のマウス・キーボード操作、ホバー、コンソールと通信ログの確認、ページ内でのJS実行もできる。DevTools相当として、Cookie（HttpOnly含む）・localStorage・sessionStorage・IndexedDB・Cache Storage・Service Workerの閲覧と変更、Sources、Security（証明書）、DOM・イベントリスナー・アクセシビリティ、CSS検査、表示エミュレート、パフォーマンス計測とtrace書き出しも扱う。「このURLを開いて読んで」「コンソールのエラー見て」「Cookie見て」「localStorageの中身」「検証ツールで見て」「DevToolsで確認して」「chrome-bridgeの動作確認して」「cb doctor」でも使う。拡張機能の一覧・有効化・無効化・削除・インストール（ウェブストア、フォルダ）と、`chrome://extensions`・ウェブストア・他の拡張の設定画面・ネイティブダイアログをOS側から読んで押す操作も扱う。「拡張機能の一覧を見せて」「この拡張機能を入れて／消して／無効にして／有効にして」「ウェブストアから入れて」「フォルダから拡張を読み込んで」「拡張の設定画面を見て／押して」「chrome://extensions」「cb extensions」「cb ui」でも使う。
+description: 拡張機能 chrome-bridge を入れたChrome系ブラウザを、CLI `cb` で読み取り中心に操作する。どのブラウザか（ログイン中のアカウント、プロファイル名、シークレットかどうか）を見分け、タブを指定して本文を読み、スクロールし、必要ならクリックする。「今開いてるタブを読んで」「〇〇のアカウントのChromeで開いてるページを見て」「シークレットのタブを読んで」「cbで」「chrome-bridgeで」と言われたときに使う。URLを開く、本物のマウス・キーボード操作、ホバー、コンソールと通信ログの確認、ページ内でのJS実行もできる。DevTools相当として、Cookie（HttpOnly含む）・localStorage・sessionStorage・IndexedDB・Cache Storage・Service Workerの閲覧と変更、Sources、Security（証明書）、DOM・イベントリスナー・アクセシビリティ、CSS検査、表示エミュレート、パフォーマンス計測とtrace書き出しも扱う。「このURLを開いて読んで」「コンソールのエラー見て」「Cookie見て」「localStorageの中身」「検証ツールで見て」「DevToolsで確認して」「chrome-bridgeの動作確認して」「cb doctor」でも使う。拡張機能の一覧・有効化・無効化・削除・インストール（ウェブストア、フォルダ）と、`chrome://extensions`・ウェブストア・他の拡張の設定画面・ネイティブダイアログをOS側から読んで押す操作も扱う。「拡張機能の一覧を見せて」「この拡張機能を入れて／消して／無効にして／有効にして」「ウェブストアから入れて」「フォルダから拡張を読み込んで」「拡張の設定画面を見て／押して」「chrome://extensions」「cb extensions」「cb ui」でも使う。ブックマークの一覧・検索・詳細・追加・変更・移動・削除も扱う。「ブックマークを見せて／探して／追加して／整理して／消して」「cb bookmarks」でも使う。
 ---
 
 # chrome-bridge
@@ -14,6 +14,8 @@ CLIは `cb`（PATHにある前提）。コマンドの一覧は `cb --help`、�
 |---|---|
 | 一覧、読み取り、スクリーンショット、スクロール、DevToolsの診断・trace取得 | 確認なしで行う |
 | Cookie・Storage・IndexedDB・Cacheの追加/変更/削除/クリア、Service Workerの登録解除/update、サイトデータ消去 | ユーザーの明示的な指示があるときだけ。`--user-instructed` 必須 |
+| ブックマークの追加（`cb bookmarks add`） | ユーザーが追加内容を明示的に頼んだときだけ。ガード用フラグはない |
+| ブックマークの変更・移動・削除（`cb bookmarks update / move / remove`） | ユーザーが対象と操作を明示的に頼んだときだけ。`--user-instructed` 必須 |
 | 拡張機能の有効化・無効化（`cb extensions enable / disable`） | ユーザーの明示的な指示があるときだけ。`--user-instructed` 必須 |
 | 拡張機能の削除（`cb extensions uninstall`）とインストール | ユーザーが対象の拡張を名指しで頼んだときだけ。確認ダイアログの中身を読んでから承認する |
 | OS側の操作で押す・値を入れる（`cb ui press / set-value`） | ユーザー本人が明示的に頼んだ操作だけ。`--user-approved` / `--user-instructed` 必須 |
@@ -161,6 +163,26 @@ cb storage-clear --types indexeddb,cache_storage --user-instructed
 ```
 
 `storage-clear` の種類省略は現在オリジンの全サイトデータ。Cookie全消去と取り違えず、ユーザーが指示した対象と範囲を確かめる。
+
+## ブックマーク
+
+一覧、検索、詳細の取得には確認は要らない。`-t` は要らない。
+
+```bash
+cb bookmarks                                      # ルート配下を深さ2まで表示
+cb bookmarks tree --folder ID --depth 3           # フォルダ配下を指定の深さまで表示
+cb bookmarks search QUERY --limit 50               # タイトルとURLを検索
+cb bookmarks get --id ID                           # 1件と親フォルダのpath
+cb bookmarks add --title TITLE [--url URL] [--parent ID] [--index N]
+cb bookmarks update --id ID [--title TITLE] [--url URL] --user-instructed
+cb bookmarks move --id ID [--parent ID] [--index N] --user-instructed
+cb bookmarks remove --id ID [--recursive] --user-instructed
+```
+
+- `add` はユーザーが追加するタイトル・URL・フォルダを明示したときだけ行う。URLを省くとフォルダになる。
+- `update` / `move` / `remove` は、ユーザー本人が対象と操作を明示的に頼んだときだけ `--user-instructed` を付ける。フラグなしは `INPUT_BLOCKED`。
+- `locked:true` のルート・ルート直下・ポリシー管理ノードは変更できない。中身のあるフォルダの削除には `--recursive` が必要。
+- 削除はChromeの画面で直後に取り消す以外には戻せない。変更は、そのプロファイルで同期が有効なら、同じアカウントの他の端末にも反映される。
 
 ## 拡張機能の管理
 

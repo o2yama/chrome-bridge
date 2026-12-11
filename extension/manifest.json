@@ -14,7 +14,8 @@
     "storage",
     "nativeMessaging",
     "debugger",
-    "management"
+    "management",
+    "bookmarks"
   ],
   "host_permissions": [
     "<all_urls>"

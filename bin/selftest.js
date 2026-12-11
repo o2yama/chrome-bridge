@@ -358,6 +358,19 @@ async function runSelftest({ entry, request, ui, output = process.stdout }) {
         assert((await call('close', { tabId: opened.tabId })).closed === true, '開いたタブを閉じられません');
       }
     });
+    let bookmarkId;
+    await check('bookmarks-tree', async () => {
+      const result = await call('bookmarks', { action: 'tree', folder: '0', depth: 1 });
+      const folder = result.nodes?.find((item) => item.parentId === '0' && item.url === null);
+      assert(folder, 'ルート直下のフォルダがありません');
+      assert(folder.locked === true, 'ルート直下のフォルダがlockedではありません');
+      bookmarkId = folder.id;
+    });
+    await check('bookmarks-guard', async () => {
+      assert(bookmarkId, 'ガード確認用のブックマークidを取得できていません');
+      const response = await raw('bookmarks', { action: 'remove', id: bookmarkId });
+      assert(!response.ok && response.error.code === 'INPUT_BLOCKED', 'フラグなしの削除が拒否されません');
+    });
     await runUiSelftest({ call, ui, check, url, output });
     await check('no-focus-steal', async () => {
       await inspectFocus();

@@ -78,6 +78,13 @@ test('selftest keeps old items and reports unsupported panel items as failures',
           else result = { value: true };
         } else if (request.cmd === 'console') result = { messages: [{ level: 'log', text: 'selftest-console' }] };
         else if (request.cmd === 'network') result = { requests: [{ method: 'GET', url: 'http://127.0.0.1/probe' }] };
+        else if (request.cmd === 'bookmarks' && request.args.action === 'remove' && request.args.userInstructed !== true) error = { code: 'INPUT_BLOCKED', message: 'blocked' };
+        else if (request.cmd === 'bookmarks') result = {
+          root: { id: '0', parentId: null, index: null, title: '', url: null, dateAdded: null, childCount: 1, locked: true },
+          nodes: [{ id: '1', parentId: '0', index: 0, title: 'fixture', url: null, dateAdded: 1, childCount: 0, locked: true }],
+          total: 1,
+          truncated: false,
+        };
         else if (request.cmd === 'storageUsage') error = { code: 'DEBUGGER_FAILED', message: 'fixture failed', detail: { cause: 'fixture CDP\nnot supported' } };
         else if (request.cmd === 'selftestResult') {
           reported = request.args;
@@ -101,7 +108,7 @@ test('selftest keeps old items and reports unsupported panel items as failures',
   }).catch(error => error);
   assert.equal(result.code, 1);
   const lines = result.stdout.trim().split('\n').filter(line => /^[a-z][a-z-]+\t(?:ok|NG)/.test(line));
-  assert.equal(lines.length, 44);
+  assert.equal(lines.length, 46);
   assert.ok(lines.slice(0, 19).every((line) => line.endsWith('\tok')));
   assert.equal(lines.at(-1), 'no-focus-steal\tok');
   const skipped = result.stdout.split('\n').filter((line) => /^ui-[a-z-]+\tskip\tOS_UNSUPPORTED: /.test(line)).map((line) => line.split('\t')[0]);

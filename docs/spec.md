@@ -624,3 +624,10 @@ cb bookmarks remove -b <sel> --id ID [--recursive] --user-instructed
 
 - node --test: 引数の検証、ガード（userInstructedなし、locked、ルートへの追加、不正なid・url、中身のあるフォルダ、自分の配下への移動）、tree / search / get の整形と打ち切り、呼び出し失敗時のcode、CLIのhelpと終了コード。
 - selftest: `bookmarks-tree`（ルート直下のフォルダが `locked:true` で返る）、`bookmarks-guard`（`remove` がフラグなしで `INPUT_BLOCKED`）。selftestは本人のブックマークを追加・変更・削除しない。
+
+### 実機で確認した事実（2026-12-11、macOS）
+
+- `bookmarks` 権限は、`cb reload` だけで有効になった。拡張は無効化されず、再承認も求められなかった。
+- 試験用のフォルダの中で、追加（ブックマークとフォルダ）、`update`、`move`、`get` の `path`、`search`、`remove --recursive`（`removedCount` は3）が通った。試験用のフォルダは消した。
+- ガードは、フラグなしの `update`、`javascript:` のURL、自分の配下への `move`、`recursive` なしでの中身のあるフォルダの `remove`、ルート直下のフォルダの `remove`、ルートへの `add` を、それぞれ仕様どおりのcodeで拒否した。消したあとの `get` は `NO_SUCH_BOOKMARK` だった。
+- Windowsでは未確認。

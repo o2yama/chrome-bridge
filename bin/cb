@@ -128,6 +128,7 @@ const commandUsage = {
   accessibility: 'cb accessibility -b <sel> -t <id> (--selector CSS | --ref N) [--json]',
   trace: 'cb trace -b <sel> -t <id> --seconds N --out PATH.json [--json]',
   extensions: 'cb extensions [list | get --id ID | enable --id ID --user-instructed | disable --id ID --user-instructed | uninstall --id ID --user-instructed | open --id ID (--details | --options | --path PATH) [--front | --window]] [-b <sel>] [--json]',
+  bookmarks: 'cb bookmarks [tree [--folder ID] [--depth N] | search QUERY [--limit N] | get --id ID | add --title TITLE [--url URL] [--parent ID] [--index N] | update --id ID [--title TITLE] [--url URL] --user-instructed | move --id ID [--parent ID] [--index N] --user-instructed | remove --id ID [--recursive] --user-instructed] [-b <sel>] [--json]',
   ui: 'cb ui (windows | tree --window N [--area all|web|native] [--role ROLE] [--name TEXT] [--id ID] [--max N] | press --window N --ref REF --user-approved | select --window N --ref REF --user-approved | set-value --window N --ref REF --text "..." --user-instructed) -b <sel> [--json]',
   doctor: 'cb doctor [--json]',
   selftest: 'cb selftest -b <sel>',
@@ -1041,6 +1042,69 @@ async function main() {
         result.foregroundChanged = typeof restored?.foregroundChanged === 'boolean' ? restored.foregroundChanged : null;
       }
       printResult('extensions', result, options['--json']);
+      return;
+    }
+
+    if (command === 'bookmarks') {
+      const { options, positionals } = parseOptions(argv, {
+        '-b': 'value', '--folder': 'value', '--depth': 'value', '--limit': 'value', '--id': 'value',
+        '--title': 'value', '--url': 'value', '--parent': 'value', '--index': 'value', '--recursive': true,
+        '--user-instructed': true, '--json': true,
+      });
+      const action = positionals[0] || 'tree';
+      const allowed = {
+        tree: ['--folder', '--depth'],
+        search: ['--limit'],
+        get: ['--id'],
+        add: ['--title', '--url', '--parent', '--index'],
+        update: ['--id', '--title', '--url', '--user-instructed'],
+        move: ['--id', '--parent', '--index', '--user-instructed'],
+        remove: ['--id', '--recursive', '--user-instructed'],
+      };
+      if (!Object.hasOwn(allowed, action)) usage(`使い方: ${commandUsage.bookmarks}`);
+      const expectedPositionals = action === 'search' ? 2 : (positionals[0] ? 1 : 0);
+      if (positionals.length !== expectedPositionals) usage(`使い方: ${commandUsage.bookmarks}`);
+      for (const flag of Object.keys(options)) {
+        if (!['-b', '--json'].includes(flag) && !allowed[action].includes(flag)) usage(`bookmarks ${action} に ${flag} は指定できません`);
+      }
+      const args = { action };
+      if (action === 'search') {
+        if (!positionals[1]?.trim()) usage('空でないQUERYが必要です');
+        args.query = positionals[1];
+      }
+      if (['get', 'update', 'move', 'remove'].includes(action)) {
+        if (options['--id'] === undefined) usage('--id が必要です');
+        args.id = options['--id'];
+      }
+      if (action === 'add') {
+        if (options['--title'] === undefined) usage('--title が必要です');
+        args.title = options['--title'];
+      }
+      if (action === 'update' && options['--title'] === undefined && options['--url'] === undefined) {
+        usage('update には --title または --url が必要です');
+      }
+      if (action === 'move' && options['--parent'] === undefined && options['--index'] === undefined) {
+        usage('move には --parent または --index が必要です');
+      }
+      for (const [option, name] of [['--folder', 'folder'], ['--title', 'title'], ['--url', 'url'], ['--parent', 'parent']]) {
+        if (options[option] !== undefined && args[name] === undefined) args[name] = options[option];
+      }
+      if (options['--depth'] !== undefined) {
+        args.depth = integer(options['--depth'], '--depth');
+        if (!Number.isSafeInteger(args.depth) || args.depth < 1 || args.depth > 10) usage('--depth は1〜10の整数で指定してください');
+      }
+      if (options['--limit'] !== undefined) {
+        args.limit = integer(options['--limit'], '--limit');
+        if (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 500) usage('--limit は1〜500の整数で指定してください');
+      }
+      if (options['--index'] !== undefined) {
+        args.index = integer(options['--index'], '--index');
+        if (!Number.isSafeInteger(args.index) || args.index < 0) usage('--index は0以上の整数で指定してください');
+      }
+      if (options['--recursive']) args.recursive = true;
+      if (options['--user-instructed']) args.userInstructed = true;
+      const result = await sendSelected(entries, options['-b'], 'bookmarks', args, options['--json']);
+      printResult('bookmarks', result, options['--json']);
       return;
     }
 
