@@ -575,3 +575,52 @@ cb extensions uninstall -b <sel> --id ID --user-instructed
 - selftest: `extensions-uninstall-guard`（フラグなしで `INPUT_BLOCKED`、自分自身で `BAD_ARGS`）。実際の削除はselftestに入れない。
 
 詳しい確認結果と未確認の事項は [検証記録](verification-2026-12-10.md) を参照。
+
+## ブックマーク（2026-12-11）
+
+ブックマークを `chrome.bookmarks` で読み、追加し、変更する。manifestのpermissionsに `bookmarks` を足す。確認ダイアログは出ないので、OS側の操作は使わない。両OSで同じコードが動く。
+
+### CLIと要求
+
+```
+cb bookmarks [tree] [-b <sel>] [--folder ID] [--depth N] [--json]
+cb bookmarks search QUERY [-b <sel>] [--limit N] [--json]
+cb bookmarks get -b <sel> --id ID [--json]
+cb bookmarks add -b <sel> --title TITLE [--url URL] [--parent ID] [--index N]
+cb bookmarks update -b <sel> --id ID [--title TITLE] [--url URL] --user-instructed
+cb bookmarks move -b <sel> --id ID [--parent ID] [--index N] --user-instructed
+cb bookmarks remove -b <sel> --id ID [--recursive] --user-instructed
+```
+
+拡張cmdは `bookmarks`。argsは `action`（省略はtree）、`id`、`query`、`folder`、`depth`、`limit`、`title`、`url`、`parent`、`index`、`recursive`、`userInstructed`。tabIdは取らない。結果は既定でJSONをstdoutに出す。`--help` は接続なしで成功する。終了コードは既存どおり。実装は `extension/bookmarks.js` に置く。
+
+ノードの形は `{id,parentId,index,title,url,dateAdded,childCount,locked}`。フォルダは `url` がnullで、`childCount` に直下の件数を入れる。ブックマークは `childCount` がnull。`locked` は、ルート（id `0`）、ルート直下のフォルダ（ブックマーク バー、その他のブックマーク、モバイルなど）、`unmodifiable` が付いたノード（ポリシー管理）でtrue。
+
+| action | result |
+|---|---|
+| `tree` | `{root:ノード,nodes:[ノード],total,truncated}`。`folder`（省略はルート）の配下を、深さ `depth`（既定2、1〜10）まで、親より子が後になる順で平らに並べる。`nodes` は2000件で打ち切り、打ち切ったら `truncated:true` |
+| `search` | `{nodes:[ノード],total,truncated}`。`bookmarks.search` の結果。`limit` は既定50、1〜500。`query` が空なら `BAD_ARGS` |
+| `get` | ノード1件に `path`（ルートからの親フォルダ名の配列）を足したもの |
+| `add` | 作ったノード。`url` を省くとフォルダを作る。`parent` の省略は「その他のブックマーク」 |
+| `update` | `{before:ノード,after:ノード}` |
+| `move` | `{before:ノード,after:ノード}` |
+| `remove` | `{removed:ノード,removedCount}`。フォルダを消したときは、配下を含めた件数を `removedCount` に入れる |
+
+- `update` / `move` / `remove` は `userInstructed === true` が必須。なければ副作用の前に `INPUT_BLOCKED`。消したブックマークは、Chromeの画面で直後に取り消す以外に戻す方法がない。`add` と読み取りにはガードを付けない。
+- `locked` がtrueのノードへの `update` / `move` / `remove` は、呼ぶ前に `BOOKMARK_LOCKED`。ルート（id `0`）を `parent` にした `add` / `move` も `BOOKMARK_LOCKED`。
+- 存在しないid（`id`、`folder`、`parent`）は `NO_SUCH_BOOKMARK`。idは数字だけの文字列でなければ `BAD_ARGS`。
+- `parent` と `folder` がフォルダでなければ `BAD_ARGS`。
+- `url` は `http:` と `https:` だけを受ける。それ以外（`javascript:`、`data:`、`file:` など）は `BAD_ARGS`。ブックマークレットは作らせない。
+- `update` は `title` と `url` の少なくとも一方、`move` は `parent` と `index` の少なくとも一方が必要。なければ `BAD_ARGS`。フォルダへの `url` の指定は `BAD_ARGS`。
+- 中身のあるフォルダの `remove` は `recursive` が必須。なければ、消す前に `BAD_ARGS` とし、`detail.childCount` に直下の件数を入れる。
+- `move` で、フォルダを自分自身かその配下へ動かす指定は `BAD_ARGS`。
+- `chrome.bookmarks` の呼び出しが失敗したら `BOOKMARK_LOCKED` とし、`detail.cause` にChromeのエラー文を入れる。
+- `title` は1000文字まで、`url` は2000文字まで。超えたら `BAD_ARGS`。
+- 変更は、そのプロファイルで同期が有効なら、同じアカウントの他の端末にも反映される。
+
+追加エラーcode: `NO_SUCH_BOOKMARK` `BOOKMARK_LOCKED`
+
+### テスト
+
+- node --test: 引数の検証、ガード（userInstructedなし、locked、ルートへの追加、不正なid・url、中身のあるフォルダ、自分の配下への移動）、tree / search / get の整形と打ち切り、呼び出し失敗時のcode、CLIのhelpと終了コード。
+- selftest: `bookmarks-tree`（ルート直下のフォルダが `locked:true` で返る）、`bookmarks-guard`（`remove` がフラグなしで `INPUT_BLOCKED`）。selftestは本人のブックマークを追加・変更・削除しない。
